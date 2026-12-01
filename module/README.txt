@@ -1,5 +1,12 @@
+【组合包说明】
+本压缩包同时包含 KernelSU 模块和 LSPosed 兼容 APK。
+首次安装时安装器会自动：
+1) 部署 KernelSU 模块到 /data/adb/modules/haotian_airdrop；
+2) 通过 pm install 安装兼容 APK；
+3) 首次仍需在 LSPosed 中启用模块并勾选作用域。
+
 【安装前提】
-1. 小米 15 Pro（haotian），澎湃 HyperOS OS4.0.4.0.XOBCNXM（Android 17），
+1. 小米 15 Pro（haotian），澎湃 HyperOS OS4.0.5.0.XOBCNXM（Android 17），
    内核 6.6.118-android15-8-gf72a02f47f4b-abogki551678766-4k。
 2. 已用 KernelSU 取得 root，并安装 LSPosed。
 3. 本安装包必须包含按上述内核现编的 4 个内核模块
@@ -10,7 +17,7 @@
 
 【使用方法】
 1. 安装后重启手机。
-2. 首次安装：打开 LSPosed 管理器，启用「小米15 Pro AirDrop 兼容」，
+2. 首次安装：打开 LSPosed 管理器，启用「与iPhone隔空投送」，
    作用域勾选「小米互传」和「系统分享」（默认已推荐），然后再重启一次。
    之后更新本模块不用重新勾选。
 3. 接收：打开控制中心的小米互传，进入「与Apple设备互传」。

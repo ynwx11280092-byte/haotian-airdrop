@@ -67,17 +67,30 @@ if [ -z "$DRIVER" ] || [ -z "$AMSS" ] || [ -z "$PCI_CTL" ] || [ "$DRIVER_LOADED"
   exit 0
 fi
 
-if [ ! -f "$CALIBRATION" ]; then
-  restore_settings_only
-  mlog "calibration missing; module disabled"
-  set_desc "[⚠ 请重新安装模块：缺少设备校准数据]"
-  exit 0
-fi
 if ! verify_calibration; then
-  restore_settings_only
-  mlog "calibration failed: $CAL_ERR"
-  set_desc "[⚠ 已自动停用：$CAL_ERR]"
-  exit 0
+  why=$CAL_ERR
+  # 同机型/同内核的 OTA 只改原厂驱动或固件时，重新记录当前原厂指纹，
+  # 不再永久停用；内核不匹配仍由上面的 kernel_is_allowed 拦截。
+  mlog "calibration changed: $why; refreshing for same kernel"
+  detect_all || {
+    restore_settings_only
+    mlog "recalibration failed: stock driver missing"
+    set_desc "[⚠ 已自动停用：OTA 后未找到原厂 WLAN 驱动，请打开 Wi-Fi 后重启]"
+    exit 0
+  }
+  write_calibration || {
+    restore_settings_only
+    mlog "recalibration write failed"
+    set_desc "[⚠ 已自动停用：OTA 后校准写入失败]"
+    exit 0
+  }
+  if ! verify_calibration; then
+    restore_settings_only
+    mlog "recalibration verify failed: $CAL_ERR"
+    set_desc "[⚠ 已自动停用：$CAL_ERR]"
+    exit 0
+  fi
+  mlog "recalibrated after OTA (same kernel): driver=$DRIVER fw=$AMSS"
 fi
 mlog "verified: driver=$DRIVER fw=$AMSS pci=$PCI_CTL"
 

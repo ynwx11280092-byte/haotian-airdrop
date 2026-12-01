@@ -48,6 +48,10 @@ public final class Hook implements IXposedHookLoadPackage {
     private static final String TAG = "HaotianXosCompat";
     // 上一次 iPhone 的 mDNS 源地址：下次会话直接向它发 QU 单播查询，提高发现成功率
     private static volatile java.net.Inet6Address sLastMdnsPeer;
+    // 收到「开始接收/准备发送」时，立即重置 mDNS 查询节奏，缩短设备发现时间。
+    private static volatile boolean sMdnsBurst;
+    private static final String PEER_PREFS = "haotian_mdns_peer";
+    private static long sPeerSavedAt;
     private static final String MISHARE_PKG = "com.miui.mishare.connectivity";
     private static final String RESOLVER_PKG = "com.android.intentresolver";
     private static final String AIRDROP_TRAMPOLINE =
@@ -68,6 +72,8 @@ public final class Hook implements IXposedHookLoadPackage {
     /** One-time guards: repeated package loads or callbacks must never install a hook twice. */
     private static final AtomicBoolean WIFI_MASK_INSTALLED = new AtomicBoolean(false);
     private static final AtomicBoolean LIVE_PHOTO_INSTALLED = new AtomicBoolean(false);
+    private static final AtomicBoolean TILE_BRIDGE_REGISTERED = new AtomicBoolean(false);
+    private static final AtomicBoolean SHARE_CHOOSER_INSTALLED = new AtomicBoolean(false);
     private static final AtomicBoolean RESOLVER_INSTALLED = new AtomicBoolean(false);
     private static final Set<Class<?>> HOOKED_RECEIVERS =
             Collections.synchronizedSet(new HashSet<Class<?>>());
@@ -119,6 +125,26 @@ public final class Hook implements IXposedHookLoadPackage {
             startMdnsProbe();
         } catch (Throwable t) {
             warnThrottled("mishare:mdnsprobe", "mDNS probe failed to start (ignored)", t);
+        }
+        // 控制中心磁贴「iPhone 隔空投送」：磁贴通过广播请求 MiShare 进程自己打开
+        // AirDrop 设置页（该 Activity 未导出，外部 App/root 启动会受限）。
+        try {
+            registerTileActionBridge(cl);
+        } catch (Throwable t) {
+            warnThrottled("mishare:tilebridge", "tile action bridge failed (ignored)", t);
+        }
+        // MiShare 进程一启动就预热我们的 App，缩短后续分享通知冷启动。
+        try {
+            warmUpApp();
+        } catch (Throwable t) {
+            warnThrottled("mishare:warmup", "warmup failed (ignored)", t);
+        }
+        // 把 MiShare 原生「与 Apple 设备互传」分享入口和我们的柔光玻璃选择页合并：
+        // 系统分享面板只保留 MiShare 入口，点击后由 trampoline 先弹选择页。
+        try {
+            hookShareTrampolineChooser(cl);
+        } catch (Throwable t) {
+            warnThrottled("mishare:sharechooser", "share chooser merge failed (ignored)", t);
         }
         installAdvancedHooksWhenVersionKnown(cl, "MiShare", new Runnable() {
             @Override
@@ -669,12 +695,53 @@ public final class Hook implements IXposedHookLoadPackage {
         }
     }
 
+    private static void nudgeMdnsBurst() {
+        sMdnsBurst = true;
+    }
+
+    private static void loadCachedPeer(android.content.Context ctx, java.net.NetworkInterface nif) {
+        if (sLastMdnsPeer != null || ctx == null || nif == null) return;
+        try {
+            android.content.SharedPreferences p = ctx.getSharedPreferences(PEER_PREFS, 0);
+            String h = p.getString("addr", "");
+            long t = p.getLong("time", 0);
+            if (h == null || h.length() != 32 || System.currentTimeMillis() - t > 604800000L) return;
+            byte[] b = new byte[16];
+            for (int i = 0; i < 16; i++) {
+                b[i] = (byte) Integer.parseInt(h.substring(i * 2, i * 2 + 2), 16);
+            }
+            java.net.Inet6Address a = (java.net.Inet6Address)
+                    java.net.Inet6Address.getByAddress(null, b, nif.getIndex());
+            if (a != null) {
+                sLastMdnsPeer = a;
+                Log.i(TAG, "mDNS cached peer restored " + a);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private static void cachePeer(android.content.Context ctx, java.net.Inet6Address peer) {
+        if (ctx == null || peer == null) return;
+        long now = System.currentTimeMillis();
+        if (now - sPeerSavedAt < 60000L) return;
+        sPeerSavedAt = now;
+        try {
+            StringBuilder sb = new StringBuilder(32);
+            for (byte b : peer.getAddress()) {
+                sb.append(String.format("%02x", b & 0xff));
+            }
+            ctx.getSharedPreferences(PEER_PREFS, 0).edit()
+                    .putString("addr", sb.toString()).putLong("time", now).apply();
+        } catch (Throwable ignored) { }
+    }
+
     private static void startMdnsProbe() {
         if (sMdnsProbeStarted) return;
         sMdnsProbeStarted = true;
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
+                try { android.os.Process.setThreadPriority(
+                        android.os.Process.THREAD_PRIORITY_DISPLAY); } catch (Throwable ignored) { }
                 Log.i(TAG, "mDNS probe thread started");
                 while (true) {
                     try {
@@ -763,6 +830,7 @@ public final class Hook implements IXposedHookLoadPackage {
             }
         }
         if (local == null) { Thread.sleep(500); return; }
+        loadCachedPeer(ctx, nif);
         final byte[] localBytes = local.getAddress();
         java.net.Inet6Address group = java.net.Inet6Address.getByAddress(
                 null, new byte[] { (byte) 0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xfb },
@@ -793,6 +861,11 @@ public final class Hook implements IXposedHookLoadPackage {
                 }
             };
             while ("1".equals(xosExclusiveValue()) && System.currentTimeMillis() - start < 120000) {
+                if (sMdnsBurst) {
+                    sMdnsBurst = false;
+                    start = System.currentTimeMillis();
+                    nextq = 0;
+                }
                 long now = System.currentTimeMillis();
                 if (now >= nextq) {
                     boolean qu = (queries++ & 1) == 0;
@@ -808,11 +881,11 @@ public final class Hook implements IXposedHookLoadPackage {
                             if (queries <= 6) Log.i(TAG, "mDNS unicast QU -> " + peer);
                         } catch (Throwable e) { }
                     }
-                    nextq = now + (now - start < 1200 ? 120 : (now - start < 3000 ? 300 : 1200));
+                    nextq = now + (now - start < 800 ? 60 : (now - start < 3000 ? 200 : 1000));
                 }
                 rbuf.clear();
                 java.net.SocketAddress from = ch.receive(rbuf);
-                if (from == null) { Thread.sleep(15); continue; }
+                if (from == null) { Thread.sleep(5); continue; }
                 rx++;
                 rbuf.flip();
                 int len = rbuf.remaining();
@@ -832,6 +905,7 @@ public final class Hook implements IXposedHookLoadPackage {
                 if (self) continue;
                 if (src6 != null && src6.isLinkLocalAddress()) {
                     sLastMdnsPeer = src6;
+                    cachePeer(ctx, src6);
                 }
                 if ((data[2] & 0x80) == 0) continue;   // iPhone 的查询包：只记地址，不扇出
                 long h = 0;
@@ -857,6 +931,266 @@ public final class Hook implements IXposedHookLoadPackage {
         }
     }
 
+
+
+    /** 系统分享面板选中 MiShare「与 Apple 设备互传」时，先弹我们的选择页。 */
+    private static void hookShareTrampolineChooser(final ClassLoader cl) {
+        if (!SHARE_CHOOSER_INSTALLED.compareAndSet(false, true)) {
+            return;
+        }
+        final Class<?> trampoline = loadClass(cl, AIRDROP_TRAMPOLINE);
+        if (trampoline == null) {
+            warnThrottled("sharechooser:class", "AirDropShareTrampolineActivity missing");
+            return;
+        }
+        final Method onCreate = findDeclaredMethod(trampoline, "onCreate", android.os.Bundle.class);
+        if (onCreate == null) {
+            warnThrottled("sharechooser:method", "AirDropShareTrampolineActivity#onCreate missing");
+            return;
+        }
+        if (!hookQuietly("sharechooser:onCreate", onCreate, new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                try {
+                    Object act = param == null ? null : param.thisObject;
+                    if (!(act instanceof android.app.Activity)) return;
+                    android.app.Activity activity = (android.app.Activity) act;
+                    android.content.Intent intent = activity.getIntent();
+                    if (intent == null) return;
+                    if (intent.getBooleanExtra("org.haotian.xoscompat.SKIP_CHOOSER", false)) return;
+                    String action = intent.getAction();
+                    if (!android.content.Intent.ACTION_SEND.equals(action)
+                            && !android.content.Intent.ACTION_SEND_MULTIPLE.equals(action)) return;
+                    boolean hasContent = intent.getData() != null
+                            || intent.hasExtra(android.content.Intent.EXTRA_STREAM)
+                            || (intent.getClipData() != null && intent.getClipData().getItemCount() > 0);
+                    if (!hasContent) return;
+                    // 后台启动 Activity 会被 MIUI 拦截；改为显式广播给我们的 App，由接收器发通知。
+                    if (intent.getClipData() != null) {
+                        for (int ci = 0; ci < intent.getClipData().getItemCount(); ci++) {
+                            android.net.Uri u = intent.getClipData().getItemAt(ci).getUri();
+                            if (u != null) {
+                                try {
+                                    activity.grantUriPermission("org.haotian.xoscompat", u,
+                                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                } catch (Throwable ignored) { }
+                            }
+                        }
+                    }
+                    try {
+                        android.content.Intent dim = new android.content.Intent();
+                        dim.setClassName("org.haotian.xoscompat",
+                                "org.haotian.xoscompat.ChoiceDimActivity");
+                        dim.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION
+                                | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        activity.startActivity(dim);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "sharechooser: dim start failed: " + t);
+                    }
+                    android.content.Intent b = new android.content.Intent(
+                            "org.haotian.xoscompat.SHOW_CHOICE");
+                    b.setClassName("org.haotian.xoscompat",
+                            "org.haotian.xoscompat.ChoiceReceiver");
+                    b.addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+                    b.setClipData(intent.getClipData());
+                    b.setType(intent.getType());
+                    b.setData(intent.getData());
+                    b.putExtra("source_action", intent.getAction());
+                    b.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    activity.sendBroadcast(b);
+                    activity.finish();
+                    param.setResult(null);
+                    Log.i(TAG, "sharechooser: broadcast to choice receiver");
+                } catch (Throwable t) {
+                    Log.w(TAG, "sharechooser: callback failed: " + t);
+                }
+            }
+        })) {
+            warnThrottled("sharechooser:hook", "share chooser hook failed");
+            return;
+        }
+        Log.i(TAG, "Loaded in MIShare: share chooser bridge");
+    }
+
+    private static void registerTileActionBridge(final ClassLoader cl) {
+        if (!TILE_BRIDGE_REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < 120; i++) {
+                    try {
+                        Object app = Class.forName("android.app.ActivityThread")
+                                .getMethod("currentApplication").invoke(null);
+                        if (app instanceof android.content.Context) {
+                            final android.content.Context ctx = (android.content.Context) app;
+                            android.content.BroadcastReceiver receiver =
+                                    new android.content.BroadcastReceiver() {
+                                @Override
+                                public void onReceive(android.content.Context c, android.content.Intent intent) {
+                                    try {
+                                        if (intent != null && "org.haotian.xoscompat.action.CLOSE_AIRDROP_SILENT"
+                                                .equals(intent.getAction())) {
+                                            try {
+                                                android.content.Intent ms = new android.content.Intent(
+                                                        "com.miui.mishare.action.AIRDROP_FORCE_STOP_RECEIVE");
+                                                ms.setClassName(MISHARE_PKG,
+                                                        "com.miui.mishare.connectivity.MiShareService");
+                                                c.startService(ms);
+                                            } catch (Throwable t) {
+                                                Log.w(TAG, "tile: force stop receive failed: " + t);
+                                            }
+                                            try {
+                                                android.content.Intent svc = new android.content.Intent(
+                                                        "com.xiaomi.sharop.STOP_SESSION");
+                                                svc.setClassName(MISHARE_PKG,
+                                                        "com.xiaomi.sharop.service.AirDropService");
+                                                svc.putExtra("com.xiaomi.sharop.extra.KEEP_SENDING_SESSION", false);
+                                                try {
+                                                    c.startService(svc);
+                                                } catch (Throwable t) {
+                                                    c.startForegroundService(svc);
+                                                }
+                                            } catch (Throwable t) {
+                                                Log.w(TAG, "tile: silent AirDrop stop failed: " + t);
+                                            }
+                                            android.content.Intent ack1 = new android.content.Intent(
+                                                    "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK");
+                                            ack1.setPackage("org.haotian.xoscompat");
+                                            c.sendBroadcast(ack1);
+                                            Log.i(TAG, "tile: stopped AirDrop silently");
+                                            return;
+                                        }
+                                        if (intent != null && "org.haotian.xoscompat.action.OPEN_AIRDROP_SILENT"
+                                                .equals(intent.getAction())) {
+                                            try {
+                                                android.content.Intent ms = new android.content.Intent(
+                                                        "com.miui.mishare.action.AIRDROP_FORCE_START_RECEIVE");
+                                                ms.setClassName(MISHARE_PKG,
+                                                        "com.miui.mishare.connectivity.MiShareService");
+                                                c.startService(ms);
+                                            } catch (Throwable t) {
+                                                Log.w(TAG, "tile: force start receive failed: " + t);
+                                            }
+                                            try {
+                                                android.content.Intent svc = new android.content.Intent(
+                                                        "com.xiaomi.sharop.START_SHAROP_SERVER");
+                                                svc.setClassName(MISHARE_PKG,
+                                                        "com.xiaomi.sharop.service.AirDropService");
+                                                try {
+                                                    c.startForegroundService(svc);
+                                                } catch (Throwable t) {
+                                                    c.startService(svc);
+                                                }
+                                            } catch (Throwable t) {
+                                                Log.w(TAG, "tile: silent AirDrop start failed: " + t);
+                                            }
+                                            final android.content.Context ctxN = c;
+                                            new android.os.Handler(android.os.Looper.getMainLooper())
+                                                    .postDelayed(new Runnable() {
+                                                @Override public void run() {
+                                                    try {
+                                                        nudgeMdnsBurst();
+                                                        android.content.Intent ms2 = new android.content.Intent(
+                                                                "com.miui.mishare.action.AIRDROP_FORCE_START_RECEIVE");
+                                                        ms2.setClassName(MISHARE_PKG,
+                                                                "com.miui.mishare.connectivity.MiShareService");
+                                                        ctxN.startService(ms2);
+                                                        android.content.Intent svc2 = new android.content.Intent(
+                                                                "com.xiaomi.sharop.START_SHAROP_SERVER");
+                                                        svc2.setClassName(MISHARE_PKG,
+                                                                "com.xiaomi.sharop.service.AirDropService");
+                                                        try { ctxN.startForegroundService(svc2); }
+                                                        catch (Throwable t) { ctxN.startService(svc2); }
+                                                    } catch (Throwable ignored) { }
+                                                }
+                                            }, 700);
+                                            nudgeMdnsBurst();
+                                            android.content.Intent ack0 = new android.content.Intent(
+                                                    "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK");
+                                            ack0.setPackage("org.haotian.xoscompat");
+                                            c.sendBroadcast(ack0);
+                                            Log.i(TAG, "tile: started AirDrop receive silently");
+                                            return;
+                                        }
+                                        android.content.ClipData clip =
+                                                intent == null ? null : intent.getClipData();
+                                        android.content.Intent page;
+                                        if (clip != null && clip.getItemCount() > 0) {
+                                            for (int ci = 0; ci < clip.getItemCount(); ci++) {
+                                                android.net.Uri u = clip.getItemAt(ci).getUri();
+                                                if (u != null) {
+                                                    try {
+                                                        ctx.grantUriPermission(MISHARE_PKG, u,
+                                                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                                    } catch (Throwable ignored) { }
+                                                }
+                                            }
+                                            page = new android.content.Intent(
+                                                    "com.miui.mishare.action.AIRDROP_SHARE_GATE");
+                                            page.setClassName(MISHARE_PKG,
+                                                    "com.miui.mishare.activity.AirDropCtaGateActivity");
+                                            page.setClipData(clip);
+                                            if (intent.getType() != null) page.setType(intent.getType());
+                                            if (intent.getData() != null) page.setData(intent.getData());
+                                            page.putExtra("com.miui.mishare.extra.AIRDROP_SOURCE_ACTION",
+                                                    intent.getAction());
+                                            page.putExtra("org.haotian.xoscompat.SKIP_CHOOSER", true);
+                                            android.os.Bundle shareExtras = intent.getBundleExtra(
+                                                    "com.miui.mishare.extra.AIRDROP_SHARE_EXTRAS");
+                                            if (shareExtras != null) {
+                                                page.putExtra("com.miui.mishare.extra.AIRDROP_SHARE_EXTRAS",
+                                                        shareExtras);
+                                            }
+                                        } else {
+                                            page = new android.content.Intent(
+                                                    "com.miui.mishare.action.AIRDROP_SETTING_GATE");
+                                            page.setClassName(MISHARE_PKG,
+                                                    "com.miui.mishare.activity.AirDropCtaGateActivity");
+                                        }
+                                        page.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                                | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                                | android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                        nudgeMdnsBurst();
+                                        // 先关掉上一次残留的发送页，避免复用旧文件列表。
+                                        try {
+                                            android.content.Intent cancel = new android.content.Intent(
+                                                    "com.miui.mishare.action.CANCEL_SHARE_DIALOG");
+                                            cancel.setPackage(MISHARE_PKG);
+                                            ctx.sendBroadcast(cancel);
+                                        } catch (Throwable ignored) { }
+                                        ctx.startActivity(page);
+                                        android.content.Intent ack = new android.content.Intent(
+                                                "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK");
+                                        ack.setPackage("org.haotian.xoscompat");
+                                        ctx.sendBroadcast(ack);
+                                        Log.i(TAG, "tile: opened MiShare AirDrop page");
+                                    } catch (Throwable t) {
+                                        Log.w(TAG, "tile: open AirDrop page failed: " + t);
+                                    }
+                                }
+                            };
+                            android.content.IntentFilter filter = new android.content.IntentFilter(
+                                    "org.haotian.xoscompat.action.OPEN_AIRDROP");
+                            ctx.registerReceiver(receiver, filter,
+                                    android.content.Context.RECEIVER_EXPORTED);
+                            Log.i(TAG, "Loaded in MIShare: tile action bridge");
+                            return;
+                        }
+                    } catch (Throwable ignored) { }
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }
+        }, "XosTileBridge");
+        t.setDaemon(true);
+        t.start();
+    }
 
     private static void hookLivePhoto(ClassLoader cl) {
         if (!LIVE_PHOTO_INSTALLED.compareAndSet(false, true)) {
@@ -1091,9 +1425,51 @@ public final class Hook implements IXposedHookLoadPackage {
     // ---------------------------------------------------------------------------------------------
 
     /** The gallery share grid starts MIShare's AirDrop trampoline with a URI-grant-preserving mode. */
+    private static final AtomicBoolean WARMUP_HOOK_INSTALLED = new AtomicBoolean(false);
+
+    private static void installWarmupHook(final ClassLoader cl) {
+        if (!WARMUP_HOOK_INSTALLED.compareAndSet(false, true)) return;
+        String[] candidates = {
+                "com.android.intentresolver.ChooserActivity",
+                "com.android.intentresolver.MiuiChooserActivity",
+                "com.android.intentresolver.ui.ChooserActivity"
+        };
+        for (String name : candidates) {
+            final Class<?> c = loadClass(cl, name);
+            if (c == null) continue;
+            Method onCreate = findDeclaredMethod(c, "onCreate", android.os.Bundle.class);
+            if (onCreate == null) continue;
+            hookQuietly("warmup:" + name, onCreate, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    warmUpApp();
+                }
+            });
+            Log.i(TAG, "Loaded in IntentResolver: warmup hook " + name);
+            return;
+        }
+        warnThrottled("warmup:none", "no chooser onCreate candidate matched; warmup disabled");
+    }
+
+    private static void warmUpApp() {
+        try {
+            Context ctx = currentApplication();
+            if (ctx == null) return;
+            Intent i = new Intent(ctx, WarmupReceiver.class);
+            i.setAction(WarmupReceiver.ACTION_WARMUP);
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            ctx.sendBroadcast(i);
+        } catch (Throwable ignored) { }
+    }
+
     private static void hookIntentResolver(ClassLoader cl) {
         if (!RESOLVER_INSTALLED.compareAndSet(false, true)) {
             return;
+        }
+        try {
+            installWarmupHook(cl);
+        } catch (Throwable t) {
+            warnThrottled("warmup:install", "warmup hook failed (ignored)", t);
         }
         final Class<?> stub;
         try {

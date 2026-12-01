@@ -337,6 +337,40 @@ restore() {
   return 0
 }
 
+set_sys() {
+  k=$1; v=$2
+  if "$BB" sysctl -w "$k=$v" >/dev/null 2>&1; then return 0; fi
+  f="/proc/sys/$(printf '%s' "$k" | tr '.' '/')"
+  printf '%s\n' "$v" > "$f" 2>/dev/null || true
+}
+
+tune_xos() {
+  # 仅做尽力而为的吞吐/延迟调优，不影响功能；接口不存在时全部忽略。
+  iw dev wonder0 set power_save off >/dev/null 2>&1 || true
+  iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
+  ip link set dev wonder0 txqueuelen 4000 >/dev/null 2>&1 || true
+  ip link set dev "$IFACE" txqueuelen 4000 >/dev/null 2>&1 || true
+  set_sys net.core.rmem_max 16777216
+  set_sys net.core.wmem_max 16777216
+  set_sys net.core.netdev_max_backlog 16384
+  set_sys net.ipv4.tcp_rmem "4096 87380 16777216"
+  set_sys net.ipv4.tcp_wmem "4096 65536 16777216"
+  set_sys net.ipv4.tcp_slow_start_after_idle 0
+  set_sys net.ipv4.tcp_no_metrics_save 1
+  set_sys net.ipv4.tcp_max_syn_backlog 8192
+  set_sys net.ipv4.tcp_mtu_probing 1
+  set_sys net.core.somaxconn 4096
+  set_sys net.ipv4.tcp_tw_reuse 1
+  set_sys net.ipv4.tcp_fin_timeout 15
+  set_sys net.ipv4.tcp_keepalive_time 120
+  set_sys net.ipv4.tcp_keepalive_intvl 30
+  set_sys net.ipv4.tcp_keepalive_probes 5
+  if grep -q bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+    set_sys net.ipv4.tcp_congestion_control bbr
+  fi
+  log "tuning xos0: power_save=off txqueuelen=4000 tcp_rmem/wmem=16M"
+}
+
 start_xos() {
   rm -f "$STATE/runner.log"
   (
@@ -346,21 +380,22 @@ start_xos() {
       HOUJI_OWLY_OUTGOING_VHT="${PANDORA_OWLY_OUTGOING_VHT:-2}" \
       HOUJI_OWLY_ACCEPT_ADDBA="${PANDORA_OWLY_ACCEPT_ADDBA:-2}" \
       HOUJI_OWLY_TX_ADDBA="${PANDORA_OWLY_TX_ADDBA:-1}" \
-      OWLY_COALESCE_US=1000 \
+      OWLY_COALESCE_US=250 \
       "$R/owly-xosd" "$IFACE" $OWLY_MODE </dev/null >"$STATE/runner.log" 2>&1
   ) &
   echo $! > "$STATE/runner.pid"
   ready=0
-  for i in $(seq 1 600); do
+  for i in $(seq 1 1200); do
     if grep -q "^OWLY_READY iface=$IFACE " "$STATE/runner.log" 2>/dev/null && \
        ip -6 -o addr show dev "$IFACE" scope link 2>/dev/null | grep -vE 'tentative|dadfailed' | grep -q 'fe80:'; then
       ready=1; break
     fi
     runner_alive || break
-    sleep 0.05
+    sleep 0.02
   done
   test "$ready" = 1 || { log "owly not ready"; return 1; }
   routes
+  tune_xos
   setstate XOS_READY
 }
 
@@ -377,7 +412,7 @@ enter() {
     if ! grep -qx RESTORE_FAILED "$STATE/status" 2>/dev/null && \
        grep -q 'phase=3 error=0 closing=0' "$W/parameters/pt_activate" 2>/dev/null && runner_alive && \
        ip -6 -o addr show dev "$IFACE" scope link 2>/dev/null | grep -vE 'tentative|dadfailed' | grep -q 'fe80:'; then
-      routes; setstate XOS_READY; return 0
+      routes; tune_xos; setstate XOS_READY; return 0
     fi
     log "Unhealthy existing session; restoring first"
     restore || true
@@ -435,11 +470,11 @@ enter() {
   # minstrel 与 PT 激活无关，提前加载，和固件 PT 启动时间重叠
   test -e "/sys/module/$MINSTREL_MOD" || insmod "$R/$MINSTREL_MOD.ko" || { log "insmod minstrel failed"; return 1; }
   activated=0
-  for i in $(seq 1 200); do
+  for i in $(seq 1 500); do
     if sh -c "echo 1 > $W/parameters/pt_activate" 2>/dev/null && grep -q 'published=1' "$W/parameters/pt_activate"; then
       activated=1; break
     fi
-    sleep 0.05
+    sleep 0.02
   done
   test "$activated" = 1 || { log "pt_activate not published"; return 1; }
   insmod "$R/$WONDER_MOD.ko" synthetic_provider=1
@@ -454,7 +489,7 @@ enter() {
   iw dev wonder0 info | grep -q "channel $AWDL_CHANNEL " || { log "wonder0 channel set failed"; return 1; }
   freq=5745
   case "$AWDL_CHANNEL" in 149) freq=5745 ;; 44) freq=5220 ;; 6) freq=2437 ;; esac
-  for i in $(seq 1 40); do grep -q "phase=3 error=0 closing=0 handle=1 freq=$freq " "$W/parameters/pt_activate" && break; sleep 0.05; done
+  for i in $(seq 1 100); do grep -q "phase=3 error=0 closing=0 handle=1 freq=$freq " "$W/parameters/pt_activate" && break; sleep 0.02; done
   grep -q "phase=3 error=0 closing=0 handle=1 freq=$freq " "$W/parameters/pt_activate"
   start_xos
   rm -f "$STATE/enter-active"

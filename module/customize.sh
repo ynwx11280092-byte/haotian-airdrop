@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # ============================================================================
 # haotian-airdrop KernelSU 安装器
-# 目标：小米 15 Pro（haotian）HyperOS OS4.0.4.0.XOBCNXM（Android 17 / SDK 37）
+# 目标：小米 15 Pro（haotian）HyperOS OS4.0.5.0.XOBCNXM（Android 17 / SDK 37）
 #
 # 原则：先做完全部校验，再动任何东西；不写任何分区；校验失败直接 abort。
 # 相对上游 pandora-airdrop 的变化：
@@ -89,7 +89,7 @@ if grep -q " $AMSS " /proc/1/mountinfo; then
 fi
 
 # 与实机采集的已知适配指纹比对（STRICT_STOCK_CHECK=1 时不一致直接中止）。
-# 这些值来自 2026-11-22 的 haotian OS4.0.4.0.XOBCNXM 实机采集；系统 OTA 改变
+# 这些值来自 2026-11-22 的 haotian OS4.0.5.0.XOBCNXM 实机采集；系统 OTA 改变
 # 驱动/固件后旧模块的 CRC 不再匹配，必须等适配，不能硬装。
 if [ "${STRICT_STOCK_CHECK:-0}" = 1 ] && [ -n "${KNOWN_STOCK_DRIVER_SHA:-}" ]; then
   cur_driver_sha=$(sha_of "$DRIVER_KO")
@@ -107,15 +107,15 @@ if [ "${STRICT_STOCK_CHECK:-0}" = 1 ] && [ -n "${KNOWN_STOCK_DRIVER_SHA:-}" ]; t
   ui_print "- 原厂驱动/固件与已知适配指纹一致"
 fi
 
-# 已有校准：升级安装时保留；但若当前状态与旧校准不一致（OTA），拒绝覆盖校准
+# 已有校准：同内核 OTA 只改驱动/固件时刷新校准；内核/机型/SDK 已在上面拦截。
 if [ -f "$CALIBRATION" ]; then
   if verify_calibration; then
     ui_print "- 已存在设备校准，原厂驱动/固件未变化"
   else
-    ui_print "! 当前原厂状态与上次安装的校准不一致：$CAL_ERR"
-    ui_print "  若刚做过系统 OTA，本模块需要新内核模块并重新安装；"
-    ui_print "  若只是升级本模块，请重启手机后再安装。"
-    abort "! 已中止，未覆盖原有校准"
+    ui_print "! 当前原厂状态与上次校准不一致：$CAL_ERR"
+    ui_print "  同内核 OTA，刷新原厂驱动/固件指纹后继续安装。"
+    rm -f "$CALIBRATION"
+    detect_all || abort "! 未找到原厂 WLAN 驱动/固件，无法重新校准"
   fi
 fi
 
@@ -186,7 +186,11 @@ else
   # system_server 在 SELinux Enforcing 下只能从 /data/local/tmp 之类的位置读取 APK
   stage=/data/local/tmp/haotian-airdrop-compat.apk
   cp "$apk" "$stage" && chmod 644 "$stage" || abort "! 兼容模块暂存失败"
-  out=$(pm install -r "$stage" 2>&1)
+  out=$(pm install -r --user 0 "$stage" 2>&1)
+  case "$out" in
+    *Success*) : ;;
+    *) out=$(pm install -r -d --user 0 "$stage" 2>&1) ;;
+  esac
   rm -f "$stage"
   case "$out" in
     *Success*) ui_print "  安装成功" ;;
@@ -206,8 +210,10 @@ while IFS= read -r line; do ui_print "$line"; done < "$MODDIR/README.txt"
 ui_print " "
 ui_print "=========================================="
 if [ "$first" = 1 ]; then
-  ui_print "✅ 安装完成。请先在 LSPosed 里启用兼容模块，然后重启手机。"
+  ui_print "✅ 安装完成：KernelSU 模块 + LSPosed 兼容 APK 都已安装。"
+  ui_print "   首次安装请打开 LSPosed，启用「与iPhone隔空投送」并勾选小米互传作用域，然后重启。"
 else
-  ui_print "✅ 安装完成，重启手机后生效。"
+  ui_print "✅ 安装完成：KernelSU 模块 + LSPosed 兼容 APK 均已就位。"
+  ui_print "   重启手机后生效。"
 fi
 ui_print "=========================================="

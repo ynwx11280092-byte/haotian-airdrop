@@ -2,12 +2,66 @@
     package="org.haotian.xoscompat"
     android:versionCode="2"
     android:versionName="0.2.0">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="37" />
-    <application android:allowBackup="false" android:label="小米15 Pro AirDrop 兼容">
+    <queries>
+        <package android:name="io.github.hyperisland" />
+        <package android:name="com.hyperisland" />
+    </queries>
+    <application android:allowBackup="false" android:label="与iPhone隔空投送"
+        android:icon="@drawable/ic_airdrop_mishare"
+        android:roundIcon="@drawable/ic_airdrop_mishare">
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription"
-            android:value="小米15 Pro AirDrop：独占无线电期间对小米互传隐藏 Wi-Fi 关闭状态、丢弃 WIFI_STATE_CHANGED 广播；修复相册分享跳转；Live Photo 合成" />
+            android:value="小米15 Pro AirDrop：隐藏 Wi-Fi 状态、分享面板拦截、Live Photo 合成、焦点通知" />
         <meta-data android:name="xposedminversion" android:value="82" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+        <service
+            android:name="org.haotian.xoscompat.AirDropTileService"
+            android:label="iPhone 隔空投送"
+            android:icon="@drawable/ic_airdrop_tile_pattern"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+        <receiver android:name="org.haotian.xoscompat.ChoiceReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.haotian.xoscompat.SHOW_CHOICE" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="org.haotian.xoscompat.WarmupReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.haotian.xoscompat.WARMUP" />
+            </intent-filter>
+        </receiver>
+        <activity
+            android:name="org.haotian.xoscompat.AirDropTilePreferenceActivity"
+            android:label="iPhone 隔空投送"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="true"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="org.haotian.xoscompat.AirDropActionActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false"
+            android:excludeFromRecents="true" />
+        <activity
+            android:name="org.haotian.xoscompat.ChoiceDimActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop" />
     </application>
 </manifest>

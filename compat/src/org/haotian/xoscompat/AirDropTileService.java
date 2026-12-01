@@ -1,0 +1,250 @@
+package org.haotian.xoscompat;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.drawable.Icon;
+import android.os.Handler;
+import android.os.Looper;
+import android.service.quicksettings.Tile;
+import android.service.quicksettings.TileService;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * 控制中心磁贴：
+ * 短按 = 开关后台互传（开：后台保持接收；关：停止互传后台）。
+ * 长按 = 由系统打开接收页面（AirDropTilePreferenceActivity）。
+ */
+public class AirDropTileService extends TileService {
+    private static final String MISHARE_PKG = "com.miui.mishare.connectivity";
+    private static final String PREFS = "haotian_tile";
+    private static final String KEY_ACTIVE = "active";
+    private static final String ACTION_OPEN_SILENT =
+            "org.haotian.xoscompat.action.OPEN_AIRDROP_SILENT";
+    private static final String ACTION_CLOSE_SILENT =
+            "org.haotian.xoscompat.action.CLOSE_AIRDROP_SILENT";
+    private static final String ACTION_ACK = "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK";
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean ack = new AtomicBoolean(false);
+    private BroadcastReceiver ackReceiver;
+    private boolean receiverRegistered = false;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        registerAckReceiver();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (receiverRegistered && ackReceiver != null) {
+            try { unregisterReceiver(ackReceiver); } catch (Throwable ignored) { }
+            receiverRegistered = false;
+        }
+        super.onDestroy();
+    }
+
+    private void registerAckReceiver() {
+        if (receiverRegistered) return;
+        ackReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) { ack.set(true); }
+        };
+        try {
+            registerReceiver(ackReceiver, new IntentFilter(ACTION_ACK), Context.RECEIVER_EXPORTED);
+            receiverRegistered = true;
+        } catch (Throwable ignored) { }
+    }
+
+    @Override
+    public void onClick() {
+        super.onClick();
+        final boolean target = !isActive();
+        setActive(target);
+        refreshTile();
+        main.post(new Runnable() {
+            @Override public void run() {
+                Toast.makeText(getApplicationContext(),
+                        "与iPhone隔空投送" + (target ? "已开启" : "已关闭"),
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        if (!target) {
+            stopModuleSession();
+            releaseWakeLock();
+        } else {
+            acquireWakeLock();
+        }
+        ack.set(false);
+        registerAckReceiver();
+        final Intent silent = new Intent(target ? ACTION_OPEN_SILENT : ACTION_CLOSE_SILENT);
+        silent.setPackage(MISHARE_PKG);
+        try { sendBroadcast(silent); } catch (Throwable ignored) { }
+        final Handler h = main;
+        h.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (ack.get()) return;
+                try { sendBroadcast(silent); } catch (Throwable ignored) { }
+            }
+        }, 450);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                long deadline = System.currentTimeMillis() + 2200;
+                while (System.currentTimeMillis() < deadline && !ack.get()) {
+                    try { Thread.sleep(80); } catch (InterruptedException ignored) { }
+                }
+                if (ack.get()) {
+                    main.post(new Runnable() { @Override public void run() { refreshTile(); } });
+                    return;
+                }
+                boolean ok = toggleViaRoot(target);
+                if (!ok) {
+                    setActive(!target);
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            refreshTile();
+                            Toast.makeText(getApplicationContext(),
+                                    "小米互传无响应，请在 KernelSU 中允许本应用 root",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } else {
+                    main.post(new Runnable() { @Override public void run() { refreshTile(); } });
+                }
+            }
+        }).start();
+    }
+
+    @Override
+    public void onStartListening() {
+        super.onStartListening();
+        refreshTile();
+    }
+
+    @Override
+    public void onTileAdded() {
+        super.onTileAdded();
+        refreshTile();
+    }
+
+    private boolean isActive() {
+        SharedPreferences p = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return p.getBoolean(KEY_ACTIVE, false);
+    }
+
+    private void setActive(boolean active) {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_ACTIVE, active).apply();
+    }
+
+    /**
+     * 关闭开关时先做快速清理：停 bridge、清会话标记、恢复 Wi-Fi；
+     * 完整 action.sh 放到后台继续跑，避免安装模块时等 1 分钟。
+     */
+    private android.os.PowerManager.WakeLock wakeLock;
+
+    /** 开启后的 60 秒内保持 CPU 唤醒，加快 XOS/BLE/AWDL 搜索建立。 */
+    private void acquireWakeLock() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager)
+                    getSystemService(android.content.Context.POWER_SERVICE);
+            if (pm == null) return;
+            releaseWakeLock();
+            wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                    "haotian-airdrop:discovery");
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire(60000L);
+        } catch (Throwable ignored) { }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Throwable ignored) { }
+        wakeLock = null;
+    }
+
+    private void stopModuleSession() {
+        final String cmd = "N=/data/local/tmp/xos/native;"
+                + " [ -f $N/supervisor.pid ] && kill -TERM $(cat $N/supervisor.pid) 2>/dev/null;"
+                + " pkill -TERM -f bridge-supervisor.sh 2>/dev/null;"
+                + " pkill -TERM -f 'app_process /system/bin XosBridge' 2>/dev/null;"
+                + " i=0; while [ $i -lt 15 ] && [ -e /sys/class/net/xos0 ]; do i=$((i+1)); sleep 0.2; done;"
+                + " setprop sys.xos.exclusive 0;"
+                + " cmd wifi set-wifi-enabled enabled >/dev/null 2>&1;"
+                + " cmd wifi set-scan-always-available enabled >/dev/null 2>&1;"
+                + " rm -f $N/saved.env;"
+                + " for d in /data/adb/modules/haotian_airdrop /data/adb/modules_update/haotian_airdrop;"
+                + " do [ -f $d/action.sh ] && sh $d/action.sh >/dev/null 2>&1 & done";
+        final String[] paths = {"su", "/system/bin/su", "/system/xbin/su",
+                "/debug_ramdisk/su", "/data/adb/ksu/bin/su"};
+        new Thread(new Runnable() {
+            @Override public void run() {
+                for (String su : paths) {
+                    try {
+                        new ProcessBuilder(su, "-c", cmd)
+                                .redirectErrorStream(true).start();
+                        return;
+                    } catch (Throwable ignored) { }
+                }
+            }
+        }, "XosFastStop").start();
+    }
+
+    private boolean toggleViaRoot(boolean start) {
+        String action = start ? "com.miui.mishare.action.AIRDROP_FORCE_START_RECEIVE"
+                : "com.miui.mishare.action.AIRDROP_FORCE_STOP_RECEIVE";
+        String extra = start
+                ? "am start-foreground-service -a com.xiaomi.sharop.START_SHAROP_SERVER -n "
+                        + MISHARE_PKG + "/com.xiaomi.sharop.service.AirDropService >/dev/null 2>&1;"
+                : "am startservice -a com.xiaomi.sharop.STOP_SESSION -n "
+                        + MISHARE_PKG + "/com.xiaomi.sharop.service.AirDropService >/dev/null 2>&1;";
+        String cmd = "am startservice -a " + action
+                + " -n " + MISHARE_PKG + "/com.miui.mishare.connectivity.MiShareService"
+                + " >/dev/null 2>&1;" + extra
+                + " 2>/dev/null; echo HAOTIAN_ROOT_OK";
+        String[] paths = {"su", "/system/bin/su", "/system/xbin/su", "/debug_ramdisk/su", "/data/adb/ksu/bin/su"};
+        for (String su : paths) {
+            try {
+                Process p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
+                BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+                boolean rooted = false;
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (line.contains("HAOTIAN_ROOT_OK")) rooted = true;
+                }
+                r.close();
+                if (!p.waitFor(15, TimeUnit.SECONDS)) { p.destroy(); continue; }
+                // 小米互传 service 本身可能返回非 0，但 root 已成功执行；以哨兵为准。
+                if (rooted) return true;
+            } catch (Throwable ignored) { }
+        }
+        return false;
+    }
+
+    private void refreshTile() {
+        try {
+            Tile t = getQsTile();
+            if (t != null) {
+                t.setState(isActive() ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+                t.setLabel("与iPhone隔空投送");
+                try {
+                    // 仅使用 AirDrop 图案（透明背景白色线条），由系统 QS 着色。
+                    int iconRes = getResources().getIdentifier(
+                            "ic_airdrop_tile_pattern", "drawable", getPackageName());
+                    t.setIcon(iconRes != 0
+                            ? Icon.createWithResource(this, iconRes)
+                            : Icon.createWithResource(this, android.R.drawable.ic_menu_share));
+                } catch (Throwable ignored) { }
+                t.updateTile();
+            }
+        } catch (Throwable ignored) { }
+    }
+}

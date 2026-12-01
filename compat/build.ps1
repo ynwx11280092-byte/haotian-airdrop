@@ -155,8 +155,14 @@ $ModuleClassesDir = Join-Path $ClassesOut 'org\haotian\xoscompat'
 $ClassFiles = @(Get-ChildItem -LiteralPath $ModuleClassesDir -File -Filter '*.class' |
         Sort-Object Name | ForEach-Object { $_.FullName })
 if ($ClassFiles.Count -eq 0) { Stop-Build "no compiled classes under $ModuleClassesDir" }
+# Windows command line limit: pack classes into a jar and pass the single jar to d8.
+$JarTool = Join-Path $JavaHome 'bin\jar.exe'
+if (-not (Test-Path -LiteralPath $JarTool)) { Stop-Build "jar tool not found: $JarTool" }
+$ModuleJar = Join-Path $BuildDir 'module-classes.jar'
+Invoke-Native 'jar module classes' $JarTool @('cf', $ModuleJar, '-C', $ClassesOut, 'org')
+if (-not (Test-Path -LiteralPath $ModuleJar)) { Stop-Build "jar produced no module jar" }
 $d8Args = @('--lib', $SdkStub, '--classpath', $StubOut, '--min-api', '33',
-        '--output', $DexOut) + $ClassFiles
+        '--output', $DexOut, $ModuleJar)
 Invoke-Native 'd8' $D8 $d8Args
 $DexFile = Join-Path $DexOut 'classes.dex'
 if (-not (Test-Path -LiteralPath $DexFile)) { Stop-Build "d8 produced no classes.dex at $DexFile" }
