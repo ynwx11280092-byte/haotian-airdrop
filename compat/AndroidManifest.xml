@@ -71,6 +71,11 @@
             android:exported="false"
             android:excludeFromRecents="true" />
         <activity
+            android:name="org.haotian.xoscompat.TileOffActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="true"
+            android:excludeFromRecents="true" />
+        <activity
             android:name="org.haotian.xoscompat.ChoiceDimActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="true"

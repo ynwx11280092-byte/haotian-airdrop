@@ -24,4 +24,5 @@ public class PageStateReceiver extends BroadcastReceiver {
                     new ComponentName(context, AirDropTileService.class));
         } catch (Throwable ignored) { }
     }
+
 }

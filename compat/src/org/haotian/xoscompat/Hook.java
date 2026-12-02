@@ -51,6 +51,8 @@ public final class Hook implements IXposedHookLoadPackage {
     // 收到「开始接收/准备发送」时，立即重置 mDNS 查询节奏，缩短设备发现时间。
     private static volatile boolean sMdnsBurst;
     private static volatile boolean sBtAudioActive;
+    private static int sAutoCloseGen;
+    private static java.lang.ref.WeakReference<android.app.Activity> sLastPage;
     private static final String PEER_PREFS = "haotian_mdns_peer";
     private static long sPeerSavedAt;
     private static final String MISHARE_PKG = "com.miui.mishare.connectivity";
@@ -955,6 +957,103 @@ public final class Hook implements IXposedHookLoadPackage {
 
 
 
+    /** 30 秒没有文件流量就停接收并把磁贴熄灭；在 MiShare 进程里跑，避免 App 被冻结。 */
+    private static void startAutoCloseMonitor(final android.content.Context ctx) {
+        final int gen;
+        synchronized (Hook.class) { gen = ++sAutoCloseGen; }
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                long last = -1;
+                int idle = 0;
+                while (true) {
+                    synchronized (Hook.class) {
+                        if (gen != sAutoCloseGen) return;
+                    }
+                    long bytes = readXosNetBytes();
+                    if (bytes < 0) {
+                        idle++;
+                    } else if (last < 0) {
+                        idle = 0;
+                    } else {
+                        long d = bytes - last;
+                        if (d >= 8192) idle = 0; else idle++;
+                    }
+                    if (bytes >= 0) last = bytes;
+                    if (idle >= 15) break;
+                    try { Thread.sleep(2000L); } catch (InterruptedException e) { return; }
+                }
+                synchronized (Hook.class) {
+                    if (gen != sAutoCloseGen) return;
+                    sAutoCloseGen++;
+                }
+                try {
+                    final android.app.Activity page = sLastPage == null ? null : sLastPage.get();
+                    if (page != null) {
+                        android.os.Handler h = new android.os.Handler(
+                                android.os.Looper.getMainLooper());
+                        h.post(new Runnable() { @Override public void run() {
+                            try {
+                                android.content.Intent off = new android.content.Intent();
+                                off.setClassName("org.haotian.xoscompat",
+                                        "org.haotian.xoscompat.TileOffActivity");
+                                off.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                        | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                                page.startActivity(off);
+                            } catch (Throwable ignored) { }
+                            try { page.finish(); } catch (Throwable ignored) { }
+                        }});
+                    }
+                } catch (Throwable ignored) { }
+                try {
+                    android.service.quicksettings.TileService.requestListeningState(ctx,
+                            new android.content.ComponentName("org.haotian.xoscompat",
+                                    "org.haotian.xoscompat.AirDropTileService"));
+                } catch (Throwable ignored) { }
+                try {
+                    android.content.Intent ms = new android.content.Intent(
+                            "com.miui.mishare.action.AIRDROP_FORCE_STOP_RECEIVE");
+                    ms.setClassName(MISHARE_PKG, "com.miui.mishare.connectivity.MiShareService");
+                    ctx.startService(ms);
+                } catch (Throwable ignored) { }
+                try {
+                    android.content.Intent svc = new android.content.Intent(
+                            "com.xiaomi.sharop.STOP_SESSION");
+                    svc.setClassName(MISHARE_PKG, "com.xiaomi.sharop.service.AirDropService");
+                    svc.putExtra("com.xiaomi.sharop.extra.KEEP_SENDING_SESSION", false);
+                    ctx.startService(svc);
+                } catch (Throwable ignored) { }
+                broadcastPageState(ctx, false);
+                Log.i(TAG, "auto close: 30s no transfer traffic");
+            }
+        }, "AirDropAutoClose");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void stopAutoCloseMonitor() {
+        synchronized (Hook.class) { sAutoCloseGen++; }
+    }
+
+    /** /proc/net/dev 一般对 App 可读；取 xos0 的 rx/tx 字节总数。 */
+    private static long readXosNetBytes() {
+        java.io.BufferedReader r = null;
+        try {
+            r = new java.io.BufferedReader(new java.io.FileReader("/proc/net/dev"));
+            String line;
+            while ((line = r.readLine()) != null) {
+                line = line.trim();
+                if (!line.startsWith("xos0:")) continue;
+                String[] p = line.substring(5).trim().split("\\s+");
+                if (p.length < 9) return -1;
+                return Long.parseLong(p[0]) + Long.parseLong(p[8]);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (r != null) try { r.close(); } catch (Throwable ignored) { }
+        }
+        return -1;
+    }
+
     /** 接收页/发送页生命周期 -> 让磁贴只在这些页面真正打开时点亮。 */
     private static final Object PAGE_LOCK = new Object();
     private static int sPageCount;
@@ -969,7 +1068,7 @@ public final class Hook implements IXposedHookLoadPackage {
             final Class<?> c = loadClass(cl, name);
             if (c == null) continue;
             hookPageLifecycle(c, "onResume", true);
-            hookPageLifecycle(c, "onPause", false);
+            hookPageLifecycle(c, "onDestroy", false);
         }
     }
 
@@ -984,11 +1083,16 @@ public final class Hook implements IXposedHookLoadPackage {
                         final android.content.Context ctx = currentApplication();
                         if (ctx == null) return;
                         if (resume) {
+                            if (param.thisObject instanceof android.app.Activity) {
+                                sLastPage = new java.lang.ref.WeakReference<>(
+                                        (android.app.Activity) param.thisObject);
+                            }
                             synchronized (PAGE_LOCK) {
                                 sPageCount++;
                                 sPageGeneration++;
                             }
                             broadcastPageState(ctx, true);
+                            startAutoCloseMonitor(ctx);
                         } else {
                             final int gen;
                             synchronized (PAGE_LOCK) {
@@ -1002,7 +1106,10 @@ public final class Hook implements IXposedHookLoadPackage {
                                     synchronized (PAGE_LOCK) {
                                         if (sPageCount <= 0 && gen == sPageGeneration) off = true;
                                     }
-                                    if (off) broadcastPageState(ctx, false);
+                                    if (off) {
+                                        stopAutoCloseMonitor();
+                                        broadcastPageState(ctx, false);
+                                    }
                                 }
                             }, 900);
                         }
@@ -1016,7 +1123,10 @@ public final class Hook implements IXposedHookLoadPackage {
         try {
             android.content.Intent b = new android.content.Intent(
                     "org.haotian.xoscompat.PAGE_ACTIVE");
-            b.setPackage("org.haotian.xoscompat");
+            b.setClassName("org.haotian.xoscompat",
+                    "org.haotian.xoscompat.PageStateReceiver");
+            b.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND
+                    | android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             b.putExtra("active", active);
             ctx.sendBroadcast(b);
         } catch (Throwable ignored) { }
@@ -1145,6 +1255,7 @@ public final class Hook implements IXposedHookLoadPackage {
                                             } catch (Throwable t) {
                                                 Log.w(TAG, "tile: silent AirDrop stop failed: " + t);
                                             }
+                                            stopAutoCloseMonitor();
                                             android.content.Intent ack1 = new android.content.Intent(
                                                     "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK");
                                             ack1.setPackage("org.haotian.xoscompat");
@@ -1197,6 +1308,7 @@ public final class Hook implements IXposedHookLoadPackage {
                                                 }
                                             }, 700);
                                             nudgeMdnsBurst();
+                                            startAutoCloseMonitor(c);
                                             android.content.Intent ack0 = new android.content.Intent(
                                                     "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK");
                                             ack0.setPackage("org.haotian.xoscompat");

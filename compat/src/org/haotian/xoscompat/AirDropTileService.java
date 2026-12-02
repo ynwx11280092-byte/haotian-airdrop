@@ -160,7 +160,11 @@ public class AirDropTileService extends TileService {
             }
         }
         refreshTile();
-        if (isActive()) startWatchdog(); else stopWatchdog();
+        if (isActive()) {
+            startWatchdog();
+        } else {
+            stopWatchdog();
+        }
     }
 
     @Override
