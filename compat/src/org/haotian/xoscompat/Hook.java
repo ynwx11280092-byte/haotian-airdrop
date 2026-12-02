@@ -143,6 +143,11 @@ public final class Hook implements IXposedHookLoadPackage {
         // 把 MiShare 原生「与 Apple 设备互传」分享入口和我们的柔光玻璃选择页合并：
         // 系统分享面板只保留 MiShare 入口，点击后由 trampoline 先弹选择页。
         try {
+            hookPageState(cl);
+        } catch (Throwable t) {
+            warnThrottled("mishare:page-state", "page state hook failed (ignored)", t);
+        }
+        try {
             hookShareTrampolineChooser(cl);
         } catch (Throwable t) {
             warnThrottled("mishare:sharechooser", "share chooser merge failed (ignored)", t);
@@ -948,6 +953,73 @@ public final class Hook implements IXposedHookLoadPackage {
     }
 
 
+
+    /** 接收页/发送页生命周期 -> 让磁贴只在这些页面真正打开时点亮。 */
+    private static final Object PAGE_LOCK = new Object();
+    private static int sPageCount;
+    private static int sPageGeneration;
+
+    private static void hookPageState(final ClassLoader cl) {
+        final String[] names = {
+                "com.miui.mishare.activity.MiShareAirDropSettingActivity",
+                "com.miui.mishare.activity.AirDropShareDialogActivity"
+        };
+        for (final String name : names) {
+            final Class<?> c = loadClass(cl, name);
+            if (c == null) continue;
+            hookPageLifecycle(c, "onResume", true);
+            hookPageLifecycle(c, "onPause", false);
+        }
+    }
+
+    private static void hookPageLifecycle(final Class<?> c, final String method, final boolean resume) {
+        try {
+            java.lang.reflect.Method m;
+            try { m = c.getDeclaredMethod(method); }
+            catch (NoSuchMethodException e) { m = c.getMethod(method); }
+            hookQuietly("page-state:" + c.getSimpleName() + ":" + method, m, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        final android.content.Context ctx = currentApplication();
+                        if (ctx == null) return;
+                        if (resume) {
+                            synchronized (PAGE_LOCK) {
+                                sPageCount++;
+                                sPageGeneration++;
+                            }
+                            broadcastPageState(ctx, true);
+                        } else {
+                            final int gen;
+                            synchronized (PAGE_LOCK) {
+                                if (sPageCount > 0) sPageCount--;
+                                gen = sPageGeneration;
+                            }
+                            new android.os.Handler(android.os.Looper.getMainLooper())
+                                    .postDelayed(new Runnable() {
+                                @Override public void run() {
+                                    boolean off = false;
+                                    synchronized (PAGE_LOCK) {
+                                        if (sPageCount <= 0 && gen == sPageGeneration) off = true;
+                                    }
+                                    if (off) broadcastPageState(ctx, false);
+                                }
+                            }, 900);
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            });
+        } catch (Throwable ignored) { }
+    }
+
+    private static void broadcastPageState(android.content.Context ctx, boolean active) {
+        try {
+            android.content.Intent b = new android.content.Intent(
+                    "org.haotian.xoscompat.PAGE_ACTIVE");
+            b.setPackage("org.haotian.xoscompat");
+            b.putExtra("active", active);
+            ctx.sendBroadcast(b);
+        } catch (Throwable ignored) { }
+    }
 
     /** 系统分享面板选中 MiShare「与 Apple 设备互传」时，先弹我们的选择页。 */
     private static void hookShareTrampolineChooser(final ClassLoader cl) {

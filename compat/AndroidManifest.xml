@@ -4,6 +4,7 @@
     android:versionName="0.2.0">
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="37" />
     <queries>
         <package android:name="io.github.hyperisland" />
@@ -30,6 +31,18 @@
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
         </service>
+        <receiver android:name="org.haotian.xoscompat.PageStateReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.haotian.xoscompat.PAGE_ACTIVE" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="org.haotian.xoscompat.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
         <receiver android:name="org.haotian.xoscompat.ChoiceReceiver"
             android:exported="true">
             <intent-filter>

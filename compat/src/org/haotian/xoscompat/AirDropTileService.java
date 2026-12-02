@@ -34,6 +34,27 @@ public class AirDropTileService extends TileService {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicBoolean ack = new AtomicBoolean(false);
+    private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
+    private int watchdogMisses;
+    private final Runnable watchdog = new Runnable() {
+        @Override public void run() {
+            if (!isActive()) return;
+            if (sessionAlive()) {
+                watchdogMisses = 0;
+            } else {
+                watchdogMisses++;
+                if (watchdogMisses >= 4) {
+                    // 页面/会话都结束了，但广播没收到：强制熄灭，避免磁贴自己“开着”。
+                    setActive(false);
+                    refreshTile();
+                    releaseWakeLock();
+                    android.util.Log.i("HaotianBle", "tile watchdog off: no AirDrop session");
+                    return;
+                }
+            }
+            watchdogHandler.postDelayed(this, 5000L);
+        }
+    };
     private BroadcastReceiver ackReceiver;
     private boolean receiverRegistered = false;
 
@@ -45,6 +66,7 @@ public class AirDropTileService extends TileService {
 
     @Override
     public void onDestroy() {
+        stopWatchdog();
         if (receiverRegistered && ackReceiver != null) {
             try { unregisterReceiver(ackReceiver); } catch (Throwable ignored) { }
             receiverRegistered = false;
@@ -79,8 +101,10 @@ public class AirDropTileService extends TileService {
         if (!target) {
             stopModuleSession();
             releaseWakeLock();
+            stopWatchdog();
         } else {
             acquireWakeLock();
+            startWatchdog();
         }
         ack.set(false);
         registerAckReceiver();
@@ -125,7 +149,18 @@ public class AirDropTileService extends TileService {
     @Override
     public void onStartListening() {
         super.onStartListening();
+        // 页面进程被系统杀掉时收不到 onPause；打开控制中心时用会话状态兜底熄灭。
+        if (isActive() && !sessionAlive()) {
+            long since = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getLong("active_time", 0);
+            if (since > 0 && System.currentTimeMillis() - since > 5000) {
+                setActive(false);
+                releaseWakeLock();
+                android.util.Log.i("HaotianBle", "tile off on listen: stale page state");
+            }
+        }
         refreshTile();
+        if (isActive()) startWatchdog(); else stopWatchdog();
     }
 
     @Override
@@ -140,14 +175,45 @@ public class AirDropTileService extends TileService {
     }
 
     private void setActive(boolean active) {
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean(KEY_ACTIVE, active).apply();
+        SharedPreferences.Editor e = getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_ACTIVE, active);
+        if (active) e.putLong("active_time", System.currentTimeMillis());
+        e.apply();
     }
 
     /**
      * 关闭开关时先做快速清理：停 bridge、清会话标记、恢复 Wi-Fi；
      * 完整 action.sh 放到后台继续跑，避免安装模块时等 1 分钟。
      */
+    private void startWatchdog() {
+        watchdogMisses = 0;
+        watchdogHandler.removeCallbacks(watchdog);
+        watchdogHandler.postDelayed(watchdog, 5000L);
+    }
+
+    private void stopWatchdog() {
+        watchdogHandler.removeCallbacks(watchdog);
+    }
+
+    /** 页面关闭后 xos 会话会结束；getprop 不需要 root。 */
+    private boolean sessionAlive() {
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"getprop", "sys.xos.exclusive"});
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            String line = r.readLine();
+            r.close();
+            if (line == null) return true;
+            line = line.trim();
+            if ("0".equals(line)) return false;
+            return true;
+        } catch (Throwable ignored) {
+            return true;
+        } finally {
+            if (p != null) try { p.destroy(); } catch (Throwable ignored) { }
+        }
+    }
+
     private android.os.PowerManager.WakeLock wakeLock;
 
     /** 开启后的 60 秒内保持 CPU 唤醒，加快 XOS/BLE/AWDL 搜索建立。 */
