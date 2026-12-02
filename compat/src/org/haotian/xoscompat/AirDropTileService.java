@@ -98,21 +98,31 @@ public class AirDropTileService extends TileService {
                         Toast.LENGTH_SHORT).show();
             }
         });
-        if (!target) {
-            stopModuleSession();
-            releaseWakeLock();
-            stopWatchdog();
-        } else {
+        if (target) {
+            // 苹果能搜索到本机的可靠路径是“接收页处于前台”，
+            // 所以短按开启直接打开接收页；30 秒没有传输会自动关闭磁贴和页面。
             acquireWakeLock();
             startWatchdog();
+            // TileService 启动 Activity 是系统允许的前台路径；Activity 里再 root 打开接收页，
+            // 避免后台 root am start 被 BAL 拦截。
+            try {
+                Intent page = new Intent(this, AirDropTilePreferenceActivity.class);
+                page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivityAndCollapse(page);
+            } catch (Throwable t) {
+                AirDropOpener.openReceive(this);
+            }
+            return;
         }
+        stopModuleSession();
+        releaseWakeLock();
+        stopWatchdog();
         ack.set(false);
         registerAckReceiver();
-        final Intent silent = new Intent(target ? ACTION_OPEN_SILENT : ACTION_CLOSE_SILENT);
+        final Intent silent = new Intent(ACTION_CLOSE_SILENT);
         silent.setPackage(MISHARE_PKG);
         try { sendBroadcast(silent); } catch (Throwable ignored) { }
-        final Handler h = main;
-        h.postDelayed(new Runnable() {
+        main.postDelayed(new Runnable() {
             @Override public void run() {
                 if (ack.get()) return;
                 try { sendBroadcast(silent); } catch (Throwable ignored) { }
@@ -128,14 +138,13 @@ public class AirDropTileService extends TileService {
                     main.post(new Runnable() { @Override public void run() { refreshTile(); } });
                     return;
                 }
-                boolean ok = toggleViaRoot(target);
-                if (!ok) {
-                    setActive(!target);
+                if (!toggleViaRoot(false)) {
+                    setActive(true);
                     main.post(new Runnable() {
                         @Override public void run() {
                             refreshTile();
                             Toast.makeText(getApplicationContext(),
-                                    "小米互传无响应，请在 KernelSU 中允许本应用 root",
+                                    "关闭失败：请在 KernelSU 中允许本应用 root",
                                     Toast.LENGTH_LONG).show();
                         }
                     });
@@ -273,8 +282,7 @@ public class AirDropTileService extends TileService {
         String action = start ? "com.miui.mishare.action.AIRDROP_FORCE_START_RECEIVE"
                 : "com.miui.mishare.action.AIRDROP_FORCE_STOP_RECEIVE";
         String extra = start
-                ? "am start-foreground-service -a com.xiaomi.sharop.START_SHAROP_SERVER -n "
-                        + MISHARE_PKG + "/com.xiaomi.sharop.service.AirDropService >/dev/null 2>&1;"
+                ? ""
                 : "am startservice -a com.xiaomi.sharop.STOP_SESSION -n "
                         + MISHARE_PKG + "/com.xiaomi.sharop.service.AirDropService >/dev/null 2>&1;";
         String cmd = "am startservice -a " + action
