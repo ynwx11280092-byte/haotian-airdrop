@@ -98,28 +98,17 @@ public class AirDropTileService extends TileService {
                         Toast.LENGTH_SHORT).show();
             }
         });
-        if (target) {
-            // 苹果能搜索到本机的可靠路径是“接收页处于前台”，
-            // 所以短按开启直接打开接收页；30 秒没有传输会自动关闭磁贴和页面。
+        if (!target) {
+            stopModuleSession();
+            releaseWakeLock();
+            stopWatchdog();
+        } else {
             acquireWakeLock();
             startWatchdog();
-            // TileService 启动 Activity 是系统允许的前台路径；Activity 里再 root 打开接收页，
-            // 避免后台 root am start 被 BAL 拦截。
-            try {
-                Intent page = new Intent(this, AirDropTilePreferenceActivity.class);
-                page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivityAndCollapse(page);
-            } catch (Throwable t) {
-                AirDropOpener.openReceive(this);
-            }
-            return;
         }
-        stopModuleSession();
-        releaseWakeLock();
-        stopWatchdog();
         ack.set(false);
         registerAckReceiver();
-        final Intent silent = new Intent(ACTION_CLOSE_SILENT);
+        final Intent silent = new Intent(target ? ACTION_OPEN_SILENT : ACTION_CLOSE_SILENT);
         silent.setPackage(MISHARE_PKG);
         try { sendBroadcast(silent); } catch (Throwable ignored) { }
         main.postDelayed(new Runnable() {
@@ -138,13 +127,14 @@ public class AirDropTileService extends TileService {
                     main.post(new Runnable() { @Override public void run() { refreshTile(); } });
                     return;
                 }
-                if (!toggleViaRoot(false)) {
-                    setActive(true);
+                boolean ok = toggleViaRoot(target);
+                if (!ok) {
+                    setActive(!target);
                     main.post(new Runnable() {
                         @Override public void run() {
                             refreshTile();
                             Toast.makeText(getApplicationContext(),
-                                    "关闭失败：请在 KernelSU 中允许本应用 root",
+                                    "小米互传无响应，请在 KernelSU 中允许本应用 root",
                                     Toast.LENGTH_LONG).show();
                         }
                     });

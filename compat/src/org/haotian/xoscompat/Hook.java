@@ -988,6 +988,16 @@ public final class Hook implements IXposedHookLoadPackage {
                 }
                 try {
                     final android.app.Activity page = sLastPage == null ? null : sLastPage.get();
+                    if (page == null) {
+                        try {
+                            android.content.Intent off = new android.content.Intent();
+                            off.setClassName("org.haotian.xoscompat",
+                                    "org.haotian.xoscompat.TileOffActivity");
+                            off.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                    | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                            ctx.startActivity(off);
+                        } catch (Throwable ignored) { }
+                    }
                     if (page != null) {
                         android.os.Handler h = new android.os.Handler(
                                 android.os.Looper.getMainLooper());

@@ -4,10 +4,12 @@
 
 **模块版本：`1.8.1`，versionCode `18001`**
 
-- 修复短按磁贴后苹果搜不到本机的问题：
-  - 实测后台只启动 AirDropService 时 `receive AWDL pre-start` 返回 `SERVICE_UNAVAILABLE`；
-  - 只有接收页在前台时 AWDL/NSD/BLE 才完整就绪；
-  - 短按改成通过 TileService 前台启动接收页，确保苹果能搜到；
+- 磁贴操作按需求调整：
+  - 短按：开启后台接收服务，不打开页面；
+  - 长按：打开接收页；
+  - 实测后台服务路径下 `receive AWDL pre-start` 可能返回 `SERVICE_UNAVAILABLE`；
+    需要稳定被苹果发现时，长按进入接收页；
+  - 30 秒没有真实传输自动关闭磁贴/接收服务；
 - 磁贴改为页面驱动：
   - 只有主动进入小米互传接收/发送页面才点亮；
   - 离开页面自动熄灭；
