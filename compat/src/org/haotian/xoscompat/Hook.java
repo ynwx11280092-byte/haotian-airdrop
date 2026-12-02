@@ -50,6 +50,7 @@ public final class Hook implements IXposedHookLoadPackage {
     private static volatile java.net.Inet6Address sLastMdnsPeer;
     // 收到「开始接收/准备发送」时，立即重置 mDNS 查询节奏，缩短设备发现时间。
     private static volatile boolean sMdnsBurst;
+    private static volatile boolean sBtAudioActive;
     private static final String PEER_PREFS = "haotian_mdns_peer";
     private static long sPeerSavedAt;
     private static final String MISHARE_PKG = "com.miui.mishare.connectivity";
@@ -809,6 +810,16 @@ public final class Hook implements IXposedHookLoadPackage {
             Thread.sleep(3000);
             return;
         }
+        boolean btAudio = BtAudioCompat.isAudioActive(ctx);
+        if (btAudio != sBtAudioActive) {
+            sBtAudioActive = btAudio;
+            try {
+                android.os.Process.setThreadPriority(btAudio
+                        ? android.os.Process.THREAD_PRIORITY_DEFAULT
+                        : android.os.Process.THREAD_PRIORITY_DISPLAY);
+            } catch (Throwable ignored) { }
+            Log.i(TAG, "mDNS probe btAudio=" + btAudio);
+        }
 
         android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
                 ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
@@ -881,7 +892,12 @@ public final class Hook implements IXposedHookLoadPackage {
                             if (queries <= 6) Log.i(TAG, "mDNS unicast QU -> " + peer);
                         } catch (Throwable e) { }
                     }
-                    nextq = now + (now - start < 800 ? 60 : (now - start < 3000 ? 200 : 1000));
+                    long elapsed = now - start;
+                    if (sBtAudioActive) {
+                        nextq = now + (elapsed < 1500 ? 250 : (elapsed < 5000 ? 1000 : 5000));
+                    } else {
+                        nextq = now + (elapsed < 800 ? 60 : (elapsed < 3000 ? 200 : 1000));
+                    }
                 }
                 rbuf.clear();
                 java.net.SocketAddress from = ch.receive(rbuf);
@@ -916,7 +932,7 @@ public final class Hook implements IXposedHookLoadPackage {
                 if (last != null && t - last < 3000) continue;
                 // 限速：最多 10 次/秒
                 if (t - fanoutWinStart >= 1000) { fanoutWinStart = t; fanoutWin = 0; }
-                if (fanoutWin >= 10) continue;
+                if (fanoutWin >= (sBtAudioActive ? 4 : 10)) continue;
                 seen.put(h, t);
                 fanoutWin++;
                 try { ch.send(java.nio.ByteBuffer.wrap(data), dst); fanout++; } catch (Throwable e) { }
