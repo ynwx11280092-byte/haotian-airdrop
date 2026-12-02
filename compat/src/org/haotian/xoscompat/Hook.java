@@ -898,8 +898,9 @@ public final class Hook implements IXposedHookLoadPackage {
                         } catch (Throwable e) { }
                     }
                     long elapsed = now - start;
-                    if (sBtAudioActive) {
-                        nextq = now + (elapsed < 1500 ? 250 : (elapsed < 5000 ? 1000 : 5000));
+                    if (sBtAudioActive && elapsed > 2000) {
+                        // 前 2 秒保持满速搜索；之后才为蓝牙音频降速。
+                        nextq = now + (elapsed < 5000 ? 1000 : 5000);
                     } else {
                         nextq = now + (elapsed < 800 ? 60 : (elapsed < 3000 ? 200 : 1000));
                     }
@@ -937,7 +938,7 @@ public final class Hook implements IXposedHookLoadPackage {
                 if (last != null && t - last < 3000) continue;
                 // 限速：最多 10 次/秒
                 if (t - fanoutWinStart >= 1000) { fanoutWinStart = t; fanoutWin = 0; }
-                if (fanoutWin >= (sBtAudioActive ? 4 : 10)) continue;
+                if (fanoutWin >= ((sBtAudioActive && System.currentTimeMillis() - start > 2000) ? 4 : 10)) continue;
                 seen.put(h, t);
                 fanoutWin++;
                 try { ch.send(java.nio.ByteBuffer.wrap(data), dst); fanout++; } catch (Throwable e) { }

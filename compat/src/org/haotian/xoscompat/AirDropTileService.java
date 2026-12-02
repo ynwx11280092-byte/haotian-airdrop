@@ -226,8 +226,8 @@ public class AirDropTileService extends TileService {
             wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,
                     "haotian-airdrop:discovery");
             wakeLock.setReferenceCounted(false);
-            // 蓝牙音频播放时缩短唤醒锁，避免和音频抢 CPU；发现窗口仍由 mDNS 爆发覆盖。
-            wakeLock.acquire(BtAudioCompat.isAudioActive(this) ? 15000L : 60000L);
+            // 搜索阶段优先保证发现速度，蓝牙音频只降低稳态查询。
+            wakeLock.acquire(60000L);
         } catch (Throwable ignored) { }
     }
 
