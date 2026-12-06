@@ -1,5 +1,22 @@
 # 更新日志
 
+## v1.9.0 — 2026-12-07
+
+**模块版本：`1.9.0`，versionCode `19000`**
+
+这版主要做“框架通用化”，不是把 haotian 内核模块变成全机型通用。
+
+- profile 自动选择：
+  - `XOS_PROFILE`；
+  - 包内 `device/profile`；
+  - 当前 `ro.product.device` 对应的 `device/<codename>.env`；
+  - 都没有则安全停用，不再硬套默认机型；
+- 未适配机型安装/开机时明确提示，不加载任何未知内核模块；
+- 固件文件名（`FW_FILE_NAME`）、固件描述（`FW_DESC`）、AWDL 频点（`AWDL_FREQ`）改为 profile 配置；
+- 安装器兼容 Magisk 等可能缺少 `set_perm` / `set_perm_recursive` 的环境；
+- 新增 `device/README.md`，写清新机型 profile、内核模块、固件和打包流程；
+- 保留 haotian 1.8.1 的全部功能：短按服务/长按接收页、30 秒无传输自动关闭、蓝牙音频保护、搜索速度保护。
+
 ## v1.8.1 — 2026-12-02
 
 **模块版本：`1.8.1`，versionCode `18001`**

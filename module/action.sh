@@ -6,7 +6,7 @@
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
-echo "===== haotian-airdrop $(grep '^version=' "$MODDIR/module.prop" | cut -d= -f2) ====="
+echo "===== $(grep '^name=' "$MODDIR/module.prop" | cut -d= -f2) $(grep '^version=' "$MODDIR/module.prop" | cut -d= -f2) ====="
 echo "设备: $(getprop ro.product.marketname) ($(getprop ro.product.device))"
 echo "系统: HyperOS $(getprop ro.mi.os.version.incremental) / SDK $(getprop ro.build.version.sdk)"
 echo "内核: $(uname -r)"

@@ -22,7 +22,7 @@ ui_print "  $(grep '^version=' "$MODDIR/module.prop" | cut -d= -f2)  不修改�
 ui_print "=========================================="
 
 [ -n "$BB" ] || abort "! 未找到 KernelSU 自带的 busybox，无法安装"
-[ -n "$PROFILE_ID" ] || abort "! 未找到设备配置 device/${PROFILE}.env，安装包不完整"
+[ "${PROFILE_MISSING:-0}" = 0 ] && [ -n "$PROFILE_ID" ] || abort "! 未找到当前机型的配置 device/${PROFILE}.env，这不是通用内核包；请为当前机型打包对应模块"
 
 device=$(getprop ro.product.device)
 sdk=$(getprop ro.build.version.sdk)
@@ -134,15 +134,15 @@ fi
 
 # ---------- 5. 三星 S26 Ultra 固件 ----------------------------------------
 if [ ! -f "$MODDIR/payload/$S26U_FW_REL" ]; then
-  ui_print "- 安装包不含三星 S26U 固件，正在手机上查找 amss20.bin ..."
+  ui_print "- 安装包不含目标 WLAN 固件，正在手机上查找 ${FW_FILE_NAME:-amss20.bin} ..."
   fw=
   for f in $S26U_FW_SEARCH; do
     if [ -f "$f" ] && [ "$(sha_of "$f")" = "$S26U_FW_SHA" ]; then fw=$f; break; fi
   done
   if [ -z "$fw" ]; then
-    ui_print "! 没找到三星 S26 Ultra 的 WLAN 固件。请把 amss20.bin"
-    ui_print "  （SM-S948B S948BXXS6BZK1，SHA-256 以 71fc5c2e 开头）"
-    ui_print "  放到 /sdcard/Download/s26u-amss20.bin 后重新安装。"
+    ui_print "! 没找到 ${FW_DESC:-目标 WLAN 固件}。请把 ${FW_FILE_NAME:-amss20.bin}"
+    ui_print "  放到 $S26U_FW_SEARCH 任一位置，或按 firmware/README.md 获取。"
+    ui_print "  放到 /sdcard/Download/ 后重新安装。"
     ui_print "  获取方法见项目 firmware/README.md（python firmware/get_amss20.py）。"
     abort "! 已中止，手机未做任何改动"
   fi

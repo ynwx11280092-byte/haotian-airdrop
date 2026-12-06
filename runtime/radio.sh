@@ -3,7 +3,7 @@
 # haotian (Xiaomi 15 Pro) xos0 无线电后端 —— 适配自 pandora-airdrop 的
 # runtime/owly-xos/radio.sh。
 #
-# 运行时只读 /data/local/tmp/xos/owly 下的部署文件；三星 amss20.bin 用 bind
+# 运行时只读 /data/local/tmp/xos/owly 下的部署文件；目标 WLAN 固件用 bind
 # mount 临时替换，重启即消失；不写任何分区。
 #
 # 动作：idle | enter | restore | status | diag
@@ -36,6 +36,7 @@ test -f "$R/device.conf" || { echo "missing $R/device.conf (reinstall module)"; 
 . "$R/device.conf"
 
 W=/sys/module/$DRIVER
+FW_NAME=${FW_FILE_NAME:-amss20.bin}
 BRIDGE=$BRIDGE_MOD
 REL=/sys/module/$BRIDGE/parameters/pt_release
 MF=/sys/module/$MHI_MOD/parameters/realloc
@@ -428,18 +429,18 @@ enter() {
   MHI_CLEARED=0
   mhi_prepare
   copied=0
-  if ! cmp -s "$CPATH" "$RADIO/amss20.bin" 2>/dev/null; then
-    cp "$CPATH" "$RADIO/amss20.bin"
+  if ! cmp -s "$CPATH" "$RADIO/$FW_NAME" 2>/dev/null; then
+    cp "$CPATH" "$RADIO/$FW_NAME"
     copied=1
   fi
-  chown system:system "$RADIO/amss20.bin"
-  chmod 440 "$RADIO/amss20.bin"
-  chcon u:object_r:firmware_file:s0 "$RADIO/amss20.bin"
+  chown system:system "$RADIO/$FW_NAME"
+  chmod 440 "$RADIO/$FW_NAME"
+  chcon u:object_r:firmware_file:s0 "$RADIO/$FW_NAME"
   if test "$copied" = 1; then
-    check "$CANDIDATE" "$RADIO/amss20.bin"
+    check "$CANDIDATE" "$RADIO/$FW_NAME"
     sync
   else
-    test -f "$RADIO/amss20.bin"
+    test -f "$RADIO/$FW_NAME"
   fi
 
   # idle 的 synthetic wonder 必须先卸载，才能换 PT 驱动后重新绑定
@@ -461,7 +462,7 @@ enter() {
   fi
   if test -e "/sys/module/$BRIDGE"; then bounded rmmod "$BRIDGE" || true; fi   # 每次会话用全新 broker
 
-  mount --bind "$RADIO/amss20.bin" "$AMSS"
+  mount --bind "$RADIO/$FW_NAME" "$AMSS"
   check "$CANDIDATE" "$AMSS"
   insmod "$R/$BRIDGE.ko"
   echo on > "$PCI"
@@ -488,7 +489,7 @@ enter() {
   iw dev wonder0 info | grep -q "channel $AWDL_CHANNEL " || bounded iw dev wonder0 set channel "$AWDL_CHANNEL" HT20
   iw dev wonder0 info | grep -q "channel $AWDL_CHANNEL " || { log "wonder0 channel set failed"; return 1; }
   freq=5745
-  case "$AWDL_CHANNEL" in 149) freq=5745 ;; 44) freq=5220 ;; 6) freq=2437 ;; esac
+  freq=${AWDL_FREQ:-5745}
   for i in $(seq 1 100); do grep -q "phase=3 error=0 closing=0 handle=1 freq=$freq " "$W/parameters/pt_activate" && break; sleep 0.02; done
   grep -q "phase=3 error=0 closing=0 handle=1 freq=$freq " "$W/parameters/pt_activate"
   start_xos

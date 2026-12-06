@@ -36,21 +36,48 @@ fi
 if ! command -v abort >/dev/null 2>&1; then
   abort() { echo "$*"; exit 1; }
 fi
+# Magisk / 其它 root 管理器的安装器不一定提供这两个函数，补一个等价实现。
+if ! command -v set_perm >/dev/null 2>&1; then
+  set_perm() { chown "$2:$3" "$1" 2>/dev/null || true; chmod "$4" "$1" 2>/dev/null || true; }
+fi
+if ! command -v set_perm_recursive >/dev/null 2>&1; then
+  set_perm_recursive() {
+    chown -R "$2:$3" "$1" 2>/dev/null || true
+    find "$1" -type d -exec chmod "$4" {} + 2>/dev/null || true
+    find "$1" -type f -exec chmod "$5" {} + 2>/dev/null || true
+  }
+fi
 
 # ---- 配置 profile ----------------------------------------------------------
+# 一个 ZIP 对应一个机型的内核模块；这里做的是“自动选择当前机型对应的 profile”，
+# 不是把 haotian 的内核模块硬套到别的手机上。
 PROFILE=${XOS_PROFILE:-}
+# 打包后 device/ 与 module/ 同级放在模块根目录；源码树里 device/ 在项目根目录。
+PROFILE_DIR=$MODDIR/device
+[ -d "$PROFILE_DIR" ] || PROFILE_DIR=$MODDIR/../device
 if [ -z "$PROFILE" ] && [ -f "$MODDIR/device/profile" ]; then
   PROFILE=$(cat "$MODDIR/device/profile" 2>/dev/null)
 fi
+if [ -z "$PROFILE" ]; then
+  # 如果打包时没有 device/profile，就按当前设备代号匹配 device/<codename>.env，
+  # 方便一个源码树里放多个机型 profile。
+  cur_device=$(getprop ro.product.device 2>/dev/null)
+  if [ -n "$cur_device" ] && [ -f "$PROFILE_DIR/$cur_device.env" ]; then
+    PROFILE=$cur_device
+  fi
+fi
 [ -n "$PROFILE" ] || PROFILE=haotian
-# 打包后 device/ 与 module/ 同级放在模块根目录；源码树里 device/ 在项目根目录。
-PROFILE_DIR=$MODDIR/device
-[ -f "$PROFILE_DIR/$PROFILE.env" ] || PROFILE_DIR=$MODDIR/../device
+PROFILE_MISSING=0
 if [ -f "$PROFILE_DIR/$PROFILE.env" ]; then
   . "$PROFILE_DIR/$PROFILE.env"
 else
   # 允许从已部署的运行时配置兜底（installer 之外的场景）
-  [ -f "$NATIVE_DIR/device.profile.env" ] && . "$NATIVE_DIR/device.profile.env"
+  if [ -f "$NATIVE_DIR/device.profile.env" ]; then
+    . "$NATIVE_DIR/device.profile.env"
+  else
+    PROFILE_MISSING=1
+    PROFILE_ID=UNKNOWN
+  fi
 fi
 
 # ---- 基础工具 --------------------------------------------------------------
@@ -354,6 +381,9 @@ write_device_conf() {
     conf_line WONDER_MOD "$WONDER_MOD"
     conf_line MINSTREL_MOD "$MINSTREL_MOD"
     conf_line AWDL_CHANNEL "$AWDL_CHANNEL"
+    conf_line AWDL_FREQ "${AWDL_FREQ:-5745}"
+    conf_line FW_FILE_NAME "${FW_FILE_NAME:-amss20.bin}"
+    conf_line FW_DESC "${FW_DESC:-WLAN firmware}"
     conf_line ROUTE_TABLE "$ROUTE_TABLE"
     conf_line OWLY_MODE "$XOS_OWLY_MODE"
     conf_line PROFILE "$XOS_PROFILE"

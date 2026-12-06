@@ -23,6 +23,12 @@ set_desc() {
     mv "$MODDIR/module.prop.tmp" "$MODDIR/module.prop"
 }
 
+if [ "${PROFILE_MISSING:-0}" = 1 ]; then
+  set_desc "[⚠ 当前机型没有适配配置：缺少 device/$(getprop ro.product.device).env]"
+  mlog "profile missing for $(getprop ro.product.device); module disabled"
+  exit 0
+fi
+
 wait_boot() {
   i=0
   while [ "$i" -lt 180 ]; do

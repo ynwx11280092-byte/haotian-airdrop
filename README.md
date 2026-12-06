@@ -42,7 +42,15 @@
 - OS4.0.5 更新了原厂 WLAN 驱动，1.8 会自动重新记录校准，不会像旧版那样直接停用；
 - 内核必须保持一致；换了内核、换了 WLAN 驱动家族、或者不是 15 Pro，都不能直接套用。
 
-## 当前版本：1.8.1
+## 当前版本：1.9.0
+
+1.9.0 在 1.8.1 基础上主要补了通用性：
+
+- profile 自动检测：`XOS_PROFILE` → `device/profile` → 当前设备代号对应的 `device/<codename>.env`；
+- 没有适配配置时安全停用，不会把 haotian 模块硬套到别的机型；
+- 固件文件名/描述、AWDL 频点等改成 profile 配置；
+- 补了 Magisk 等安装器可能缺失的权限函数；
+- 明确“一个 ZIP 对应一个机型”，内核模块仍然必须按机型编译。
 
 1.8.1 在 1.8 基础上又补了：
 
@@ -73,7 +81,7 @@
 刷完后模块管理器里应该显示：
 
 ```properties
-version=1.8.1
+version=1.9.0
 description=[✅ 运行中]
 ```
 
@@ -173,7 +181,9 @@ AirDrop 发现受 iPhone 广播时机影响很大。建议顺序：
 7. **打包测试**：用 `node tools/package.mjs --profile <你的代号> ...` 打包；先验证安装器、校准、回滚，再测双向发送/接收。
 8. **加兼容**：如果小米互传 versionCode 不在 `MISHARE_VC_SUPPORTED`，先加进去，再测 Hook；混淆类名变了要补 `Hook.java` 的候选表。
 
-更细的移植记录、踩坑和命令都在 **[PORTING.md](PORTING.md)**，别只看 README 就开干。
+更细的移植记录、踩坑和命令都在 **[PORTING.md](PORTING.md)**，各字段清单见 **[device/README.md](device/README.md)**。
+
+> 重要：**通用的是 profile 框架，不是内核模块。** 不同机型的内核/驱动/WLAN 芯片不同，必须各自编译、各自打包；一个 ZIP 只对应一个机型。
 
 ## 目录
 
