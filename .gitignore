@@ -1,9 +1,11 @@
-﻿# 构建产物
+# 构建产物
 build/out/
 build/kernel-out/
 build/phone/
 build/src/
 dist/
+archive/
+_tmp_tools/
 upstream/
 compat/build/
 compat/dist/*.idsig
