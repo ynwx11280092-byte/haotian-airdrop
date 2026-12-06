@@ -1,6 +1,6 @@
 id=haotian_airdrop
 name=Xiaomi-iPhone_Airdrop隔空投送
-version=1.9.0
-versionCode=19000
+version=1.9.1
+versionCode=19001
 author=haotian-airdrop (port of AdenXie/pandora-airdrop)
 description=小米 15 Pro 原生 AirDrop：iPhone 隔空投送到小米互传，Live Photo 合成动态照片。不修改系统分区。

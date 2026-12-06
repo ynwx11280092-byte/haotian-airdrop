@@ -35,8 +35,28 @@ if test -f "$OWLY_XOS/device.conf"; then
   . "$OWLY_XOS/device.conf"
 fi
 
-uid=$(cmd package list packages -U "$MISHARE_PKG" | sed -n "s/^package:$MISHARE_PKG uid:\([0-9]*\)$/\1/p")
-test -n "$uid" || { echo "MIShare package not found"; exit 1; }
+# HyperOS 4 / 双开环境可能输出 uid:10129,1010129，不能再用“行尾单个数字”的正则。
+find_mishare_uid() {
+  line=$(cmd package list packages -U "$MISHARE_PKG" 2>/dev/null \
+    | grep -m1 "package:$MISHARE_PKG" || true)
+  u=$(printf '%s\n' "$line" | sed -n 's/.*uid:\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  if test -z "$u"; then
+    u=$(dumpsys package "$MISHARE_PKG" 2>/dev/null \
+      | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  fi
+  if test -z "$u"; then
+    u=$(stat -c '%u' "/data/user/0/$MISHARE_PKG" 2>/dev/null || true)
+  fi
+  case "$u" in ''|*[!0-9]*) u= ;; esac
+  printf '%s' "$u"
+}
+
+uid=$(find_mishare_uid)
+if test -z "$uid"; then
+  echo "MIShare package not found / cannot resolve uid" >&2
+  exit 1
+fi
+echo "MIShare uid=$uid"
 pm grant "$MISHARE_PKG" android.permission.NETWORK_FACTORY >/dev/null 2>&1 || true
 case "$(getprop sys.xos.exclusive)" in
   ''|0) setprop sys.xos.exclusive 0 ;;

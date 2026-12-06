@@ -42,7 +42,15 @@
 - OS4.0.5 更新了原厂 WLAN 驱动，1.8 会自动重新记录校准，不会像旧版那样直接停用；
 - 内核必须保持一致；换了内核、换了 WLAN 驱动家族、或者不是 15 Pro，都不能直接套用。
 
-## 当前版本：1.9.0
+## 当前版本：1.9.1
+
+1.9.1 在 1.9.0 基础上补了同型号设备稳定性：
+
+- 修复 HyperOS 4 双开环境 `uid:10129,1010129` 导致 bridge-supervisor 解析为空、XosBridge 起不来的问题；
+- 修复小米互传 5.5.1（50501）分享面板点击「与 Apple 设备互传」时的 `SuperNotCalledException`；
+- MiShare 兼容列表增加 50402（5.4.2 系统底包）；
+- 新增 `verify.sh` 使用前自检（机型/profile/内核/校准/XosBridge/LSPosed/小米互传版本）；
+- 对同型号但不同系统小版本/小米互传版本更宽容。
 
 1.9.0 在 1.8.1 基础上主要补了通用性：
 
@@ -81,11 +89,19 @@
 刷完后模块管理器里应该显示：
 
 ```properties
-version=1.9.0
+version=1.9.1
 description=[✅ 运行中]
 ```
 
 如果显示自动停用，先看手机 Wi-Fi 是否打开、有没有 OTA 改驱动，再看 `/data/local/tmp/xos/native/module.log`。
+
+装好后建议先跑一次使用前自检：
+
+```sh
+su -c 'sh /data/adb/modules/haotian_airdrop/verify.sh'
+```
+
+它会检查机型/profile/内核/校准/XosBridge/LSPosed/小米互传版本，有 FAIL 先别用。
 
 ## 怎么用
 

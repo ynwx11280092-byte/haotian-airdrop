@@ -261,7 +261,7 @@ function main() {
   add('META-INF/com/google/android/updater-script', lf(readFileSync(path.join(metaDir, 'updater-script'))), 0o644);
   add('module.prop', lf(readFileSync(path.join(ROOT, 'module', 'module.prop'))), 0o644);
   add('README.txt', lf(readFileSync(path.join(ROOT, 'module', 'README.txt'))), 0o644);
-  for (const s of ['customize.sh', 'service.sh', 'action.sh', 'uninstall.sh', 'common.sh']) {
+  for (const s of ['customize.sh', 'service.sh', 'action.sh', 'uninstall.sh', 'common.sh', 'verify.sh']) {
     add(s, lf(readFileSync(path.join(ROOT, 'module', s))), 0o755);
   }
   add(`device/${a.profile}.env`, lf(readFileSync(path.join(ROOT, 'device', `${a.profile}.env`))), 0o644);

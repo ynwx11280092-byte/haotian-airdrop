@@ -15,6 +15,13 @@
    安装器还会比对 2026-11-22 实机采集的原厂驱动/固件指纹（KNOWN_STOCK_*）；
    系统 OTA 改变这些值后会拒绝安装，避免把旧模块装到新系统上。
 
+【使用前验证】
+1. 安装并重启后，先打开一次 Wi-Fi。
+2. root 下运行：
+   sh /data/adb/modules/haotian_airdrop/verify.sh
+   会检查机型/profile/内核/校准/XosBridge/LSPosed/小米互传版本。
+3. 有 FAIL 先不要用；只有 WARN 可继续，但要按提示处理。
+
 【使用方法】
 1. 安装后重启手机。
 2. 首次安装：打开 LSPosed 管理器，启用「与iPhone隔空投送」，

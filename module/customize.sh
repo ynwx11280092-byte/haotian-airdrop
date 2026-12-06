@@ -204,6 +204,7 @@ fi
 set_perm "$MODDIR/service.sh" 0 0 0755
 set_perm "$MODDIR/action.sh" 0 0 0755
 set_perm "$MODDIR/uninstall.sh" 0 0 0755
+set_perm "$MODDIR/verify.sh" 0 0 0755
 mlog "installed $(grep '^version=' "$MODDIR/module.prop")"
 ui_print " "
 while IFS= read -r line; do ui_print "$line"; done < "$MODDIR/README.txt"

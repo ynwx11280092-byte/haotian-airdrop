@@ -1,5 +1,27 @@
 # 更新日志
 
+## v1.9.1 — 2026-12-07
+
+**模块版本：`1.9.1`，versionCode `19001`**
+
+面向“同型号但系统/小米互传版本不同的 15 Pro”的稳定性修复。
+
+- 修复 bridge-supervisor 的 uid 解析：
+  - HyperOS 4 / 双开可能输出 `uid:10129,1010129`；
+  - 旧正则锚定行尾，解析为空，supervisor 每 60 秒 exit 1，XosBridge 永远起不来；
+  - 新逻辑三级兜底：`cmd package list -U` → `dumpsys package userId=` → `/data/user/0/<pkg>` 所有者；
+- 修复分享面板「与 Apple 设备互传」在 MiShare 5.5.1 上的 `SuperNotCalledException`：
+  - 不再用 `setResult(null)` 跳过原 `onCreate`；
+  - 先让原生命周期正常执行，再在 after 钩子里立即 finish；
+- 支持小米互传 50402（5.4.2 系统底包），兼容列表为 50401/50402/50500/50501；
+- 新增 `module/verify.sh` 使用前自检：
+  - 机型/profile/内核/SDK；
+  - 校准、原厂驱动/固件；
+  - uid 解析、supervisor、XosBridge、binder 服务；
+  - LSPosed、兼容 APK、小米互传版本、wonder 状态；
+- 安装器会把 `verify.sh` 放到模块目录并设置可执行；
+- 保留 1.9.0 的 profile 自动检测、未适配机型安全停用、通用固件/频点配置。
+
 ## v1.9.0 — 2026-12-07
 
 **模块版本：`1.9.0`，versionCode `19000`**

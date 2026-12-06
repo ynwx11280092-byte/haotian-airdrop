@@ -69,7 +69,7 @@ public final class Hook implements IXposedHookLoadPackage {
      *         every callback is exception-isolated, so a mismatch only disables a feature)
      * 50501 = next 5.x build
      */
-    private static final int[] KNOWN_MISHARE_VERSIONS = {50401, 50500, 50501};
+    private static final int[] KNOWN_MISHARE_VERSIONS = {50401, 50402, 50500, 50501};
     private static final int UNKNOWN_VERSION = -1;
 
     /** One-time guards: repeated package loads or callbacks must never install a hook twice. */
@@ -216,7 +216,7 @@ public final class Hook implements IXposedHookLoadPackage {
             return;
         }
         warnThrottled("version-skip:" + who, who + ": MIShare versionCode " + version
-                + " is not in the known set {50401, 50501}; skipping Live Photo / gallery-dispatch"
+                + " is not in the known set {50401, 50402, 50500, 50501}; skipping Live Photo / gallery-dispatch"
                 + " hooks (Wi-Fi state masking stays active)");
     }
 
@@ -446,7 +446,7 @@ public final class Hook implements IXposedHookLoadPackage {
         Log.i(TAG, "Loaded in MIShare: Wi-Fi state masking while " + EXCLUSIVE_PROP + "=1 (now "
                 + exclusivePropValue() + "), WifiManager hooks=" + wifiHooks
                 + ", registerReceiver hooks=" + receiverHooks
-                + ", known MIShare versions={50401,50501}");
+                + ", known MIShare versions={50401,50402,50500,50501}");
     }
 
     private static int hookRegisterReceiver(ClassLoader cl) {
@@ -1208,12 +1208,30 @@ public final class Hook implements IXposedHookLoadPackage {
                     b.putExtra("source_action", intent.getAction());
                     b.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     activity.sendBroadcast(b);
-                    activity.finish();
-                    param.setResult(null);
+                    // 不能在这里 setResult(null)：那会跳过原 Activity.onCreate，
+                    // Android 会抛 SuperNotCalledException（MiShare 5.5.1 上必现）。
+                    // 用 Intent extra 做标记，让原 onCreate 正常执行完，after 里再 finish。
+                    intent.putExtra("org.haotian.xoscompat.FINISH_AFTER_CREATE", true);
                     Log.i(TAG, "sharechooser: broadcast to choice receiver");
                 } catch (Throwable t) {
                     Log.w(TAG, "sharechooser: callback failed: " + t);
                 }
+            }
+
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    Object act = param == null ? null : param.thisObject;
+                    if (!(act instanceof android.app.Activity)) return;
+                    android.app.Activity activity = (android.app.Activity) act;
+                    android.content.Intent intent = activity.getIntent();
+                    if (intent == null || !intent.getBooleanExtra(
+                            "org.haotian.xoscompat.FINISH_AFTER_CREATE", false)) {
+                        return;
+                    }
+                    intent.removeExtra("org.haotian.xoscompat.FINISH_AFTER_CREATE");
+                    activity.finish();
+                } catch (Throwable ignored) { }
             }
         })) {
             warnThrottled("sharechooser:hook", "share chooser hook failed");
