@@ -19,7 +19,7 @@
 ## 安装
 
 1. 打开 Wi-Fi，确认没有正在运行的 AirDrop 会话。
-2. 在 KernelSU/SukiSU 里刷入 `release/Xiaomi-iPhone_Airdrop-1.9.1-combined.zip`。
+2. 在 KernelSU/SukiSU 里刷入 `release/Xiaomi-iPhone_Airdrop-1.9.2-combined.zip`。
 3. 打开 LSPosed，启用「与iPhone隔空投送」，作用域勾选小米互传和系统分享。
 4. 重启手机。
 5. 安装后先跑一次检查：
@@ -38,6 +38,17 @@ su -c 'sh /data/adb/modules/haotian_airdrop/verify.sh'
 - 分享面板选「与 Apple 设备互传」：当前页面压暗并弹出选择通知，点「投送」或「接收」。
 - 兼容 HyperIsland：开启后选择通知会走标准通知，由 HyperIsland 转成超级岛。
 
+## 1.9.2 搜索提速
+
+这一版只针对“开着时候搜得慢”，关闭开关后 MiShare 停止广播，不增加后台耗电。
+
+- 蓝牙耳机连接时不再降速：去掉 2 秒后降到 1s/5s 的逻辑，前 2 秒每 40ms 查询一次，2–5 秒 80ms，5–15 秒 150ms，之后 250ms；响应扇出上限 10 次/秒提高到 30 次/秒。
+- 缓存到 iPhone 地址后，每个节拍都向它发 QU 单播查询，不等组播轮询。
+- 搜索阶段持有 10 分钟 CPU 唤醒锁；页面恢复时立刻重置发现节奏。
+- MiShare 的 BLE 扫描强制 LOW_LATENCY、aggressive match、reportDelay=0；BLE 广播强制 LOW_LATENCY、高功率、100ms 间隔；原平台的回调、PHY、可连接等参数保留，Hook 失败时退回原生逻辑。
+- radio 的 `OWLY_COALESCE_US` 从 250 降到 50，减少发现包和传输包的处理延迟。
+- 蓝牙耳机音质在 AirDrop 工作期间仍可能受 WLAN/蓝牙共存影响；关闭开关后服务停止，不持续占用。
+
 ## 1.9.1 修复内容
 
 - bridge-supervisor 解析小米互传 UID 失败：HyperOS 4 双开环境会返回 `uid:10129,1010129`，旧正则按行尾单数字匹配，结果为空，supervisor 每 60 秒退出，XosBridge 一直起不来。现在改为三级解析：`cmd package list -U`、`dumpsys package userId=`、应用数据目录所有者。
@@ -50,12 +61,12 @@ su -c 'sh /data/adb/modules/haotian_airdrop/verify.sh'
 - 模块显示自动停用：先看 Wi-Fi 是否打开、系统 OTA 是否改了原厂 WLAN 驱动、内核是否还在支持列表。日志在 `/data/local/tmp/xos/native/module.log`。
 - 短按后台服务后 iPhone 搜不到：后台路径下 AWDL 可能返回 `SERVICE_UNAVAILABLE`，长按磁贴打开接收页再搜。
 - 长按没打开接收页：检查 App 的 root 授权、小米互传是否被冻结。
-- 蓝牙耳机音质下降：AirDrop 工作时 WLAN 和蓝牙共用射频，属于硬件共存；模块只降低后台查询负载，不会关闭 AirDrop。
+- 蓝牙耳机音质下降：AirDrop 工作时 WLAN 和蓝牙共用射频，属于硬件共存；1.9.2 优先保证搜索速度，不再因蓝牙音频降速，关闭开关后服务停止。
 - 装了 HyperChanger 等其他 hook 模块：不要让多个模块同时 hook 小米互传，尤其不要再叠加 trampoline 钩子。
 
 ## 文件
 
-- 组合包：`release/Xiaomi-iPhone_Airdrop-1.9.1-combined.zip`
+- 组合包：`release/Xiaomi-iPhone_Airdrop-1.9.2-combined.zip`
 - 单独 APK：`release/Haotian-XOS-Compat.apk`
 - 校验：`release/SHA256SUMS`
 - 完整更新记录：`CHANGELOG.md`

@@ -381,7 +381,7 @@ start_xos() {
       HOUJI_OWLY_OUTGOING_VHT="${PANDORA_OWLY_OUTGOING_VHT:-2}" \
       HOUJI_OWLY_ACCEPT_ADDBA="${PANDORA_OWLY_ACCEPT_ADDBA:-2}" \
       HOUJI_OWLY_TX_ADDBA="${PANDORA_OWLY_TX_ADDBA:-1}" \
-      OWLY_COALESCE_US=250 \
+      OWLY_COALESCE_US=50 \
       "$R/owly-xosd" "$IFACE" $OWLY_MODE </dev/null >"$STATE/runner.log" 2>&1
   ) &
   echo $! > "$STATE/runner.pid"

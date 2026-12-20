@@ -51,6 +51,7 @@ public final class Hook implements IXposedHookLoadPackage {
     // 收到「开始接收/准备发送」时，立即重置 mDNS 查询节奏，缩短设备发现时间。
     private static volatile boolean sMdnsBurst;
     private static volatile boolean sBtAudioActive;
+    private static android.os.PowerManager.WakeLock sDiscoveryWakeLock;
     private static int sAutoCloseGen;
     private static java.lang.ref.WeakReference<android.app.Activity> sLastPage;
     private static final String PEER_PREFS = "haotian_mdns_peer";
@@ -128,6 +129,13 @@ public final class Hook implements IXposedHookLoadPackage {
             startMdnsProbe();
         } catch (Throwable t) {
             warnThrottled("mishare:mdnsprobe", "mDNS probe failed to start (ignored)", t);
+        }
+        // 开关打开期间才需要发现速度：强制 BLE 扫描/广播使用低延迟+高功率，
+        // 让小米更快扫到 iPhone，也让 iPhone 更快扫到小米。开关关闭后 MiShare 不发广播，不产生额外功耗。
+        try {
+            hookBleFast(cl);
+        } catch (Throwable t) {
+            warnThrottled("mishare:blefast", "BLE fast hook failed to install (ignored)", t);
         }
         // 控制中心磁贴「iPhone 隔空投送」：磁贴通过广播请求 MiShare 进程自己打开
         // AirDrop 设置页（该 Activity 未导出，外部 App/root 启动会受限）。
@@ -707,6 +715,202 @@ public final class Hook implements IXposedHookLoadPackage {
         sMdnsBurst = true;
     }
 
+    /** 开关打开期间保持 CPU 唤醒，避免搜索阶段进入 Doze/冻结；关闭或空闲超时会释放。 */
+    private static void acquireDiscoveryWakeLock(android.content.Context ctx) {
+        try {
+            if (ctx == null) return;
+            synchronized (Hook.class) {
+                if (sDiscoveryWakeLock == null) {
+                    android.os.PowerManager pm = (android.os.PowerManager)
+                            ctx.getSystemService(android.content.Context.POWER_SERVICE);
+                    if (pm == null) return;
+                    sDiscoveryWakeLock = pm.newWakeLock(
+                            android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                            "haotian-airdrop:mdns");
+                    sDiscoveryWakeLock.setReferenceCounted(false);
+                }
+                if (!sDiscoveryWakeLock.isHeld()) {
+                    sDiscoveryWakeLock.acquire(600000L);
+                    Log.i(TAG, "discovery wake lock acquired (10min)");
+                }
+            }
+        } catch (Throwable t) {
+            warnThrottled("mdns:wakelock", "discovery wake lock failed (ignored)", t);
+        }
+    }
+
+    private static void releaseDiscoveryWakeLock() {
+        try {
+            synchronized (Hook.class) {
+                if (sDiscoveryWakeLock != null && sDiscoveryWakeLock.isHeld()) {
+                    sDiscoveryWakeLock.release();
+                    Log.i(TAG, "discovery wake lock released");
+                }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    // ---- BLE 低延迟扫描/广播 -------------------------------------------------
+    private static final AtomicBoolean BLE_FAST_INSTALLED = new AtomicBoolean(false);
+
+    private static void hookBleFast(final ClassLoader cl) {
+        if (!BLE_FAST_INSTALLED.compareAndSet(false, true)) return;
+
+        // 扫描：强制 LOW_LATENCY + reportDelay=0 + aggressive match，保留原有 legacy/phy/callbackType。
+        try {
+            Class<?> scanner = loadClass(cl, "android.bluetooth.le.BluetoothLeScanner");
+            Class<?> settingsCls = loadClass(cl, "android.bluetooth.le.ScanSettings");
+            Class<?> callbackCls = loadClass(cl, "android.bluetooth.le.ScanCallback");
+            if (scanner != null && settingsCls != null && callbackCls != null) {
+                XC_MethodHook fastScan = new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param == null || param.args == null || param.args.length < 2) return;
+                            if (!(param.args[1] instanceof android.bluetooth.le.ScanSettings)) return;
+                            android.bluetooth.le.ScanSettings old =
+                                    (android.bluetooth.le.ScanSettings) param.args[1];
+                            if (old.getScanMode() == android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY
+                                    && old.getReportDelayMillis() == 0) {
+                                return;
+                            }
+                            android.bluetooth.le.ScanSettings.Builder b =
+                                    new android.bluetooth.le.ScanSettings.Builder()
+                                            .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY)
+                                            .setReportDelay(0)
+                                            .setMatchMode(android.bluetooth.le.ScanSettings.MATCH_MODE_AGGRESSIVE)
+                                            .setNumOfMatches(android.bluetooth.le.ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT);
+                            try { b.setLegacy(old.getLegacy()); } catch (Throwable ignored) { }
+                            try { b.setPhy(old.getPhy()); } catch (Throwable ignored) { }
+                            try {
+                                if (old.getCallbackType() != 0) b.setCallbackType(old.getCallbackType());
+                            } catch (Throwable ignored) { }
+                            try {
+                                if (old.getScanType() != android.bluetooth.le.ScanSettings.SCAN_TYPE_UNKNOWN) {
+                                    b.setScanType(old.getScanType());
+                                }
+                            } catch (Throwable ignored) { }
+                            param.args[1] = b.build();
+                            infoThrottled("ble:scan", "BLE scan forced LOW_LATENCY");
+                        } catch (Throwable t) {
+                            warnThrottled("ble:scan-cb", "BLE scan rewrite failed (ignored)", t);
+                        }
+                    }
+                };
+                java.lang.reflect.Method m1 = findDeclaredMethod(scanner, "startScan",
+                        java.util.List.class, settingsCls, callbackCls);
+                hookQuietly("ble:scan-cb", m1, fastScan);
+                try {
+                    java.lang.reflect.Method m2 = findDeclaredMethod(scanner, "startScan",
+                            java.util.List.class, settingsCls, android.app.PendingIntent.class);
+                    hookQuietly("ble:scan-pi", m2, fastScan);
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable t) {
+            warnThrottled("ble:scan-install", "BLE scan hook failed (ignored)", t);
+        }
+
+        // 广播：AdvertiseSettings 和 AdvertisingSetParameters 两条路径都强制 LOW_LATENCY + HIGH power。
+        try {
+            Class<?> advertiser = loadClass(cl, "android.bluetooth.le.BluetoothLeAdvertiser");
+            Class<?> advSettings = loadClass(cl, "android.bluetooth.le.AdvertiseSettings");
+            Class<?> advData = loadClass(cl, "android.bluetooth.le.AdvertiseData");
+            Class<?> advCallback = loadClass(cl, "android.bluetooth.le.AdvertiseCallback");
+            if (advertiser != null && advSettings != null && advData != null && advCallback != null) {
+                XC_MethodHook fastAdv = new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param == null || param.args == null || param.args.length < 1) return;
+                            if (!(param.args[0] instanceof android.bluetooth.le.AdvertiseSettings)) return;
+                            android.bluetooth.le.AdvertiseSettings old =
+                                    (android.bluetooth.le.AdvertiseSettings) param.args[0];
+                            if (old.getMode() == android.bluetooth.le.AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+                                    && old.getTxPowerLevel() == android.bluetooth.le.AdvertiseSettings.ADVERTISE_TX_POWER_HIGH
+                                    && old.getTimeout() == 0) {
+                                return;
+                            }
+                            param.args[0] = new android.bluetooth.le.AdvertiseSettings.Builder()
+                                    .setAdvertiseMode(android.bluetooth.le.AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                                    .setTxPowerLevel(android.bluetooth.le.AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                                    .setConnectable(old.isConnectable())
+                                    .setDiscoverable(old.isDiscoverable())
+                                    .setTimeout(0)
+                                    .build();
+                            infoThrottled("ble:adv", "BLE advertise forced LOW_LATENCY/HIGH/HIGH TX");
+                        } catch (Throwable t) {
+                            warnThrottled("ble:adv-cb", "BLE advertise rewrite failed (ignored)", t);
+                        }
+                    }
+                };
+                hookQuietly("ble:adv3", findDeclaredMethod(advertiser, "startAdvertising",
+                        advSettings, advData, advCallback), fastAdv);
+                try {
+                    hookQuietly("ble:adv4", findDeclaredMethod(advertiser, "startAdvertising",
+                            advSettings, advData, advData, advCallback), fastAdv);
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable t) {
+            warnThrottled("ble:adv-install", "BLE advertise hook failed (ignored)", t);
+        }
+
+        // AdvertisingSet（Android 8+ 常用路径）：间隔 100ms + 高功率，保留可变参数。
+        try {
+            Class<?> advertiser = loadClass(cl, "android.bluetooth.le.BluetoothLeAdvertiser");
+            Class<?> paramsCls = loadClass(cl, "android.bluetooth.le.AdvertisingSetParameters");
+            Class<?> advData = loadClass(cl, "android.bluetooth.le.AdvertiseData");
+            Class<?> periodic = loadClass(cl, "android.bluetooth.le.PeriodicAdvertisingParameters");
+            Class<?> setCb = loadClass(cl, "android.bluetooth.le.AdvertisingSetCallback");
+            if (advertiser != null && paramsCls != null && advData != null && setCb != null) {
+                XC_MethodHook fastSet = new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param == null || param.args == null || param.args.length < 1) return;
+                            if (!(param.args[0] instanceof android.bluetooth.le.AdvertisingSetParameters)) return;
+                            android.bluetooth.le.AdvertisingSetParameters old =
+                                    (android.bluetooth.le.AdvertisingSetParameters) param.args[0];
+                            if (old.getInterval() <= android.bluetooth.le.AdvertisingSetParameters.INTERVAL_LOW
+                                    && old.getTxPowerLevel() >= android.bluetooth.le.AdvertisingSetParameters.TX_POWER_HIGH) {
+                                return;
+                            }
+                            android.bluetooth.le.AdvertisingSetParameters.Builder b =
+                                    new android.bluetooth.le.AdvertisingSetParameters.Builder()
+                                            .setInterval(android.bluetooth.le.AdvertisingSetParameters.INTERVAL_LOW)
+                                            .setTxPowerLevel(android.bluetooth.le.AdvertisingSetParameters.TX_POWER_HIGH)
+                                            .setConnectable(old.isConnectable())
+                                            .setDiscoverable(old.isDiscoverable())
+                                            .setLegacyMode(old.isLegacy())
+                                            .setAnonymous(old.isAnonymous())
+                                            .setIncludeTxPower(old.includeTxPower())
+                                            .setScannable(old.isScannable())
+                                            .setPrimaryPhy(old.getPrimaryPhy())
+                                            .setSecondaryPhy(old.getSecondaryPhy());
+                            param.args[0] = b.build();
+                            infoThrottled("ble:advset", "BLE advertising set forced 100ms/HIGH TX");
+                        } catch (Throwable t) {
+                            warnThrottled("ble:advset-cb", "BLE advertising set rewrite failed (ignored)", t);
+                        }
+                    }
+                };
+                hookQuietly("ble:advset6", findDeclaredMethod(advertiser, "startAdvertisingSet",
+                        paramsCls, advData, advData, periodic, advData, setCb), fastSet);
+                try {
+                    hookQuietly("ble:advset7", findDeclaredMethod(advertiser, "startAdvertisingSet",
+                            paramsCls, advData, advData, periodic, advData, setCb,
+                            android.os.Handler.class), fastSet);
+                } catch (Throwable ignored) { }
+                try {
+                    hookQuietly("ble:advset8", findDeclaredMethod(advertiser, "startAdvertisingSet",
+                            paramsCls, advData, advData, periodic, advData, int.class, int.class,
+                            setCb), fastSet);
+                    hookQuietly("ble:advset9", findDeclaredMethod(advertiser, "startAdvertisingSet",
+                            paramsCls, advData, advData, periodic, advData, int.class, int.class,
+                            setCb, android.os.Handler.class), fastSet);
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable t) {
+            warnThrottled("ble:advset-install", "BLE advertising set hook failed (ignored)", t);
+        }
+    }
+
     private static void loadCachedPeer(android.content.Context ctx, java.net.NetworkInterface nif) {
         if (sLastMdnsPeer != null || ctx == null || nif == null) return;
         try {
@@ -754,13 +958,14 @@ public final class Hook implements IXposedHookLoadPackage {
                 while (true) {
                     try {
                         if (!"1".equals(xosExclusiveValue())) {
-                            Thread.sleep(500);
+                            releaseDiscoveryWakeLock();
+                            Thread.sleep(100);
                             continue;
                         }
                         runMdnsProbeSession();
                     } catch (Throwable e) {
                         Log.w(TAG, "mDNS probe session error: " + e);
-                        try { Thread.sleep(1500); } catch (InterruptedException ignored) { }
+                        try { Thread.sleep(300); } catch (InterruptedException ignored) { }
                     }
                 }
             }
@@ -817,29 +1022,28 @@ public final class Hook implements IXposedHookLoadPackage {
             Thread.sleep(3000);
             return;
         }
+        acquireDiscoveryWakeLock(ctx);
         boolean btAudio = BtAudioCompat.isAudioActive(ctx);
         if (btAudio != sBtAudioActive) {
             sBtAudioActive = btAudio;
-            try {
-                android.os.Process.setThreadPriority(btAudio
-                        ? android.os.Process.THREAD_PRIORITY_DEFAULT
-                        : android.os.Process.THREAD_PRIORITY_DISPLAY);
-            } catch (Throwable ignored) { }
-            Log.i(TAG, "mDNS probe btAudio=" + btAudio);
+            Log.i(TAG, "mDNS probe btAudio=" + btAudio + " (speed priority, no throttle)");
         }
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+        } catch (Throwable ignored) { }
 
         android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
                 ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
-        if (cm == null) { Thread.sleep(500); return; }
+        if (cm == null) { Thread.sleep(100); return; }
 
         android.net.Network target = null;
         for (android.net.Network n : cm.getAllNetworks()) {
             android.net.LinkProperties l = cm.getLinkProperties(n);
             if (l != null && "xos0".equals(l.getInterfaceName())) { target = n; break; }
         }
-        if (target == null) { Thread.sleep(200); return; }
+        if (target == null) { Thread.sleep(50); return; }
         java.net.NetworkInterface nif = java.net.NetworkInterface.getByName("xos0");
-        if (nif == null) { Thread.sleep(500); return; }
+        if (nif == null) { Thread.sleep(100); return; }
         java.net.Inet6Address local = null;
         for (java.net.InterfaceAddress ia : nif.getInterfaceAddresses()) {
             if (ia.getAddress() instanceof java.net.Inet6Address) {
@@ -847,13 +1051,13 @@ public final class Hook implements IXposedHookLoadPackage {
                 if (a6.isLinkLocalAddress()) { local = a6; break; }
             }
         }
-        if (local == null) { Thread.sleep(500); return; }
+        if (local == null) { Thread.sleep(100); return; }
         loadCachedPeer(ctx, nif);
         final byte[] localBytes = local.getAddress();
         java.net.Inet6Address group = java.net.Inet6Address.getByAddress(
                 null, new byte[] { (byte) 0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xfb },
                 nif.getIndex());
-        if (group == null) { Thread.sleep(500); return; }
+        if (group == null) { Thread.sleep(100); return; }
 
         java.nio.channels.DatagramChannel ch = null;
         try {
@@ -878,7 +1082,7 @@ public final class Hook implements IXposedHookLoadPackage {
                     return size() > 64;
                 }
             };
-            while ("1".equals(xosExclusiveValue()) && System.currentTimeMillis() - start < 120000) {
+            while ("1".equals(xosExclusiveValue()) && System.currentTimeMillis() - start < 600000) {
                 if (sMdnsBurst) {
                     sMdnsBurst = false;
                     start = System.currentTimeMillis();
@@ -894,18 +1098,18 @@ public final class Hook implements IXposedHookLoadPackage {
                         try {
                             java.net.Inet6Address scoped = java.net.Inet6Address.getByAddress(
                                     null, peer.getAddress(), nif.getIndex());
-                            ch.send(java.nio.ByteBuffer.wrap(q),
+                            // 缓存到 iPhone 地址后，每次节拍都发 QU 单播，不等组播查询；
+                            // 这是把“小米搜 iPhone”延迟压到最低的关键路径。
+                            byte[] quq = qu ? q : buildPtrQuery(true);
+                            ch.send(java.nio.ByteBuffer.wrap(quq),
                                     new java.net.InetSocketAddress(scoped, 5353));
                             if (queries <= 6) Log.i(TAG, "mDNS unicast QU -> " + peer);
                         } catch (Throwable e) { }
                     }
                     long elapsed = now - start;
-                    if (sBtAudioActive && elapsed > 2000) {
-                        // 前 2 秒保持满速搜索；之后才为蓝牙音频降速。
-                        nextq = now + (elapsed < 5000 ? 1000 : 5000);
-                    } else {
-                        nextq = now + (elapsed < 800 ? 60 : (elapsed < 3000 ? 200 : 1000));
-                    }
+                    // 开关打开期间全力发现：前 2 秒 25 次/秒，之后逐步放缓但保持高频，
+                    // 不再因为蓝牙耳机降速（关闭开关后 MiShare 停止广播，没有后台消耗）。
+                    nextq = now + (elapsed < 2000 ? 40 : (elapsed < 5000 ? 80 : (elapsed < 15000 ? 150 : 250)));
                 }
                 rbuf.clear();
                 java.net.SocketAddress from = ch.receive(rbuf);
@@ -937,10 +1141,10 @@ public final class Hook implements IXposedHookLoadPackage {
                 for (int k = 0; k < n; k++) h = h * 31 + (data[k] & 0xff);
                 Long last = seen.get(h);
                 long t = System.currentTimeMillis();
-                if (last != null && t - last < 3000) continue;
-                // 限速：最多 10 次/秒
+                if (last != null && t - last < 700) continue;
+                // 开关打开期间最多 30 次/秒扇出，保证 MiShare 原生解析器尽快拿到响应。
                 if (t - fanoutWinStart >= 1000) { fanoutWinStart = t; fanoutWin = 0; }
-                if (fanoutWin >= ((sBtAudioActive && System.currentTimeMillis() - start > 2000) ? 4 : 10)) continue;
+                if (fanoutWin >= 30) continue;
                 seen.put(h, t);
                 fanoutWin++;
                 try { ch.send(java.nio.ByteBuffer.wrap(data), dst); fanout++; } catch (Throwable e) { }
@@ -952,6 +1156,7 @@ public final class Hook implements IXposedHookLoadPackage {
             Log.i(TAG, "mDNS probe done rx=" + rx + " fanout=" + fanout + " queries=" + queries);
         } finally {
             if (ch != null) { try { ch.close(); } catch (Throwable ignored) { } }
+            if (!"1".equals(xosExclusiveValue())) releaseDiscoveryWakeLock();
         }
     }
 
@@ -1032,6 +1237,7 @@ public final class Hook implements IXposedHookLoadPackage {
                     svc.putExtra("com.xiaomi.sharop.extra.KEEP_SENDING_SESSION", false);
                     ctx.startService(svc);
                 } catch (Throwable ignored) { }
+                releaseDiscoveryWakeLock();
                 broadcastPageState(ctx, false);
                 Log.i(TAG, "auto close: 30s no transfer traffic");
             }
@@ -1102,6 +1308,8 @@ public final class Hook implements IXposedHookLoadPackage {
                                 sPageGeneration++;
                             }
                             broadcastPageState(ctx, true);
+                            nudgeMdnsBurst();
+                            acquireDiscoveryWakeLock(ctx);
                             startAutoCloseMonitor(ctx);
                         } else {
                             final int gen;
@@ -1118,6 +1326,7 @@ public final class Hook implements IXposedHookLoadPackage {
                                     }
                                     if (off) {
                                         stopAutoCloseMonitor();
+                                        releaseDiscoveryWakeLock();
                                         broadcastPageState(ctx, false);
                                     }
                                 }
@@ -1284,6 +1493,7 @@ public final class Hook implements IXposedHookLoadPackage {
                                                 Log.w(TAG, "tile: silent AirDrop stop failed: " + t);
                                             }
                                             stopAutoCloseMonitor();
+                                            releaseDiscoveryWakeLock();
                                             android.content.Intent ack1 = new android.content.Intent(
                                                     "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK");
                                             ack1.setPackage("org.haotian.xoscompat");
@@ -1336,6 +1546,7 @@ public final class Hook implements IXposedHookLoadPackage {
                                                 }
                                             }, 700);
                                             nudgeMdnsBurst();
+                                            acquireDiscoveryWakeLock(c);
                                             startAutoCloseMonitor(c);
                                             android.content.Intent ack0 = new android.content.Intent(
                                                     "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK");
@@ -1383,6 +1594,7 @@ public final class Hook implements IXposedHookLoadPackage {
                                                 | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
                                                 | android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
                                         nudgeMdnsBurst();
+                                        acquireDiscoveryWakeLock(c);
                                         // 先关掉上一次残留的发送页，避免复用旧文件列表。
                                         try {
                                             android.content.Intent cancel = new android.content.Intent(

@@ -219,7 +219,7 @@ public class AirDropTileService extends TileService {
 
     private android.os.PowerManager.WakeLock wakeLock;
 
-    /** 开启后的 60 秒内保持 CPU 唤醒，加快 XOS/BLE/AWDL 搜索建立。 */
+    /** 开启后保持 CPU 唤醒（10 分钟），搜索阶段优先速度；关闭/空闲超时会释放。 */
     private void acquireWakeLock() {
         try {
             android.os.PowerManager pm = (android.os.PowerManager)
@@ -229,8 +229,7 @@ public class AirDropTileService extends TileService {
             wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,
                     "haotian-airdrop:discovery");
             wakeLock.setReferenceCounted(false);
-            // 搜索阶段优先保证发现速度，蓝牙音频只降低稳态查询。
-            wakeLock.acquire(60000L);
+            wakeLock.acquire(600000L);
         } catch (Throwable ignored) { }
     }
 
