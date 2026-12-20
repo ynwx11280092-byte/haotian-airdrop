@@ -33,6 +33,7 @@ public class AirDropTileService extends TileService {
     private static final String ACTION_ACK = "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK";
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private long lastClickElapsed;
     private final AtomicBoolean ack = new AtomicBoolean(false);
     private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
     private int watchdogMisses;
@@ -88,6 +89,13 @@ public class AirDropTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
+        // 控制中心一次点击可能下发两次 click；不加去抖会出现“刚开就关”。
+        long nowClick = android.os.SystemClock.elapsedRealtime();
+        if (nowClick - lastClickElapsed < 800) {
+            android.util.Log.i("HaotianBle", "tile click ignored (debounce)");
+            return;
+        }
+        lastClickElapsed = nowClick;
         final boolean target = !isActive();
         setActive(target);
         refreshTile();
@@ -182,6 +190,8 @@ public class AirDropTileService extends TileService {
                 .putBoolean(KEY_ACTIVE, active);
         if (active) e.putLong("active_time", System.currentTimeMillis());
         e.apply();
+        if (active) PageStateReceiver.scheduleIdleCheck(this, 36000L);
+        else PageStateReceiver.cancelIdleCheck(this);
     }
 
     /**
@@ -274,10 +284,17 @@ public class AirDropTileService extends TileService {
                 ? ""
                 : "am startservice -a com.xiaomi.sharop.STOP_SESSION -n "
                         + MISHARE_PKG + "/com.xiaomi.sharop.service.AirDropService >/dev/null 2>&1;";
-        String cmd = "am startservice -a " + action
-                + " -n " + MISHARE_PKG + "/com.miui.mishare.connectivity.MiShareService"
-                + " >/dev/null 2>&1;" + extra
-                + " 2>/dev/null; echo HAOTIAN_ROOT_OK";
+        // 冷启动时 MiShare 进程还没起来，普通 startService 会被 Android 后台限制拦掉；
+        // root 用 start-foreground-service 才能把小米互传拉起来。Hook 收到该 action 后
+        // 会置 sAirDropRequested、启动 30 秒空闲监控和发现 burst。
+        String starter = start
+                ? "am start-foreground-service -a " + action
+                        + " -n " + MISHARE_PKG + "/com.miui.mishare.connectivity.MiShareService"
+                        + " >/dev/null 2>&1;"
+                : "am startservice -a " + action
+                        + " -n " + MISHARE_PKG + "/com.miui.mishare.connectivity.MiShareService"
+                        + " >/dev/null 2>&1;";
+        String cmd = starter + extra + " 2>/dev/null; echo HAOTIAN_ROOT_OK";
         String[] paths = {"su", "/system/bin/su", "/system/xbin/su", "/debug_ramdisk/su", "/data/adb/ksu/bin/su"};
         for (String su : paths) {
             try {

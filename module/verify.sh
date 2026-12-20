@@ -72,8 +72,14 @@ for f in "$RUNTIME_DIR/radio.sh" "$RUNTIME_DIR/bridge-supervisor.sh" "$RUNTIME_D
   if [ -x "$f" ]; then ok "存在且可执行: ${f##*/}"; else bad "缺失/不可执行: $f"; fi
 done
 [ -f "$DEVICE_CONF" ] && ok "device.conf 存在" || bad "device.conf 缺失"
-[ -f "$MODDIR/payload/firmware/${FW_FILE_NAME:-amss20.bin}" ] || \
-  [ -f "$RUNTIME_DIR/firmware/${FW_FILE_NAME:-amss20.bin}" ] && ok "内置固件存在" || warn "内置固件未找到（首次启动可能失败）"
+FWREL=${S26U_FW_REL:-firmware/s26u-amss20.bin}
+FWBASE=${FWREL##*/}
+if [ -f "$MODDIR/payload/$FWREL" ] || [ -f "$MODDIR/payload/firmware/$FWBASE" ] || \
+   [ -f "$RUNTIME_DIR/$FWREL" ] || [ -f "$RUNTIME_DIR/firmware/$FWBASE" ]; then
+  ok "内置固件存在: $FWBASE"
+else
+  warn "内置固件未找到（首次启动可能失败）"
+fi
 
 echo ""
 echo "--- XosBridge / supervisor ---"
@@ -90,7 +96,11 @@ SUP=$(pid_from "$NATIVE_DIR/supervisor.pid" "bridge-supervisor" || true)
 BR=$(pid_from "$NATIVE_DIR/bridge.pid" "XosBridge" || true)
 [ -n "$SUP" ] && ok "supervisor 存活: pid $SUP" || warn "supervisor 未运行（重启后/未解锁时可能尚未启动）"
 [ -n "$BR" ] && ok "XosBridge 存活: pid $BR" || warn "XosBridge 未运行（接收/发送链路不可用）"
-if service list 2>/dev/null | grep -qi XosBridge; then ok "binder 服务 XosBridge 已注册"; else warn "binder 服务 XosBridge 未注册"; fi
+if service list 2>/dev/null | grep -q 'IDomesticXOsComm'; then
+  ok "binder 服务 IDomesticXOsComm 已注册"
+else
+  warn "binder 服务 IDomesticXOsComm 未注册"
+fi
 
 echo ""
 echo "--- LSPosed / 小米互传 ---"
@@ -111,6 +121,12 @@ else
   warn "小米互传 versionCode=${VC:-?} 不在支持列表 ($MISHARE_VC_SUPPORTED)，Live Photo 等高级 Hook 会跳过"
 fi
 [ "$(cat /proc/sys/net/wonder/wonder_enable 2>/dev/null)" = 1 ] && ok "wonder_enable=1" || warn "wonder_enable != 1（可能尚未进入 AirDrop 会话）"
+
+echo ""
+echo "--- 当前会话（开关关闭时应为 0/无 xos0/无 MiShare）---"
+echo "  sys.xos.exclusive=$(getprop sys.xos.exclusive 2>/dev/null)"
+echo "  xos0=$([ -e /sys/class/net/xos0 ] && echo yes || echo no)"
+echo "  MiShare进程=$([ -n "$(pidof com.miui.mishare.connectivity 2>/dev/null)" ] && echo running || echo stopped)"
 
 echo ""
 echo "===== 结果: FAIL=$FAIL WARN=$WARN ====="

@@ -10,7 +10,7 @@
 | 系统 | HyperOS OS4.0.4.0.XOBCNXM / OS4.0.5.0.XOBCNXM |
 | Android | 17（SDK 37） |
 | 内核 | 6.6.118-android15-8-gf72a02f47f4b-abogki551678766-4k |
-| 小米互传 | 50401 / 50402 / 50500 / 50501 |
+| 小米互传 | 50401 / 50402 / 50500 / 50501 / 50502 |
 | root | KernelSU / SukiSU；Magisk 安装兼容 |
 | LSPosed | 作用域勾选小米互传、系统分享 |
 
@@ -19,7 +19,7 @@
 ## 安装
 
 1. 打开 Wi-Fi，确认没有正在运行的 AirDrop 会话。
-2. 在 KernelSU/SukiSU 里刷入 `release/Xiaomi-iPhone_Airdrop-1.9.2-combined.zip`。
+2. 在 KernelSU/SukiSU 里刷入 `release/Xiaomi-iPhone_Airdrop-1.9.5-combined.zip`。
 3. 打开 LSPosed，启用「与iPhone隔空投送」，作用域勾选小米互传和系统分享。
 4. 重启手机。
 5. 安装后先跑一次检查：
@@ -37,6 +37,16 @@ su -c 'sh /data/adb/modules/haotian_airdrop/verify.sh'
 - 再短按一次关闭；30 秒没有真实文件传输也会自动关闭。
 - 分享面板选「与 Apple 设备互传」：当前页面压暗并弹出选择通知，点「投送」或「接收」。
 - 兼容 HyperIsland：开启后选择通知会走标准通知，由 HyperIsland 转成超级岛。
+
+## 1.9.5 开关与验证修复
+
+- 短按磁贴冷启动：MiShare 未运行时，root 改用 `start-foreground-service` 拉起 MiShareService，不再被后台限制拦掉；Hook 在 `MiShareService.onStartCommand` 登记 AirDrop 启动、唤醒锁和 30 秒空闲监控。
+- 修复控制中心一次点击下发两次导致“刚开就关”：增加 800ms 点击去抖。
+- 搜索阶段唤醒锁启动后不再被 mDNS 等待循环提前释放。
+- 兼容小米互传 50502。
+- 修复旧校准文件时间戳没加引号导致 `09:10:08: not found`。
+- 修复 `verify.sh` 两个误报：固件路径按 `S26U_FW_REL` 检查；binder 服务按实际名称 `IDomesticXOsComm` 检查。
+- 自动关闭/会话停止后清理磁贴状态；另加 36 秒空闲 Alarm 兜底，防止 MiShare 先退时磁贴残留开启；关闭状态实测：无 MiShare 进程、无 xos0、`sys.xos.exclusive=0`。XosBridge/supervisor 是常驻的 root binder（让小米互传能申请无线电），不持有无线电、不做发现，属于基础通道，不是 AirDrop 服务。
 
 ## 1.9.2 搜索提速
 
@@ -66,7 +76,7 @@ su -c 'sh /data/adb/modules/haotian_airdrop/verify.sh'
 
 ## 文件
 
-- 组合包：`release/Xiaomi-iPhone_Airdrop-1.9.2-combined.zip`
+- 组合包：`release/Xiaomi-iPhone_Airdrop-1.9.5-combined.zip`
 - 单独 APK：`release/Haotian-XOS-Compat.apk`
 - 校验：`release/SHA256SUMS`
 - 完整更新记录：`CHANGELOG.md`

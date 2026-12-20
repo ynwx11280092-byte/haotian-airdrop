@@ -2,6 +2,19 @@
 
 只记录修复过的问题和原因，不再按功能迭代展开。
 
+## v1.9.5 - 2026-12-20
+
+- 修复 MiShare 未运行时短按磁贴无法开启的问题：root 改用 `start-foreground-service`，Hook 在 `MiShareService.onStartCommand` 统一登记 AirDrop 启动、唤醒锁和 30 秒空闲监控。
+- 修复一次点击被控制中心下发两次导致刚开就关的问题：磁贴加 800ms 去抖。
+- 修复发现阶段唤醒锁被 mDNS 等待循环提前释放的问题。
+- 兼容小米互传 50502。
+- 修复旧 `calibration.env` 时间戳未加引号导致 `09:10:08: not found` 的问题；读取前自动补引号。
+- 修复 `verify.sh` 固件路径、binder 服务名误报；binder 实际注册名是 `IDomesticXOsComm`。
+- 自动关闭后加 36 秒空闲 Alarm 兜底（`PageStateReceiver` + `AlarmManager`），MiShare 先退出时也能把磁贴熄灭。
+- 实测关闭状态：无 MiShare 进程、无 xos0、`sys.xos.exclusive=0`；开启后进入会话，30 秒无传输自动关闭并清理磁贴。
+
+只记录修复过的问题和原因，不再按功能迭代展开。
+
 ## v1.9.2 - 2026-12-20
 
 - 修复蓝牙耳机连接后搜索明显变慢：旧逻辑 2 秒后把 mDNS 查询降到 1–5 秒一次、扇出降到 4 次/秒。现在取消降速，前 2 秒 40ms、2–5 秒 80ms、5–15 秒 150ms、之后 250ms，扇出上限 30 次/秒。

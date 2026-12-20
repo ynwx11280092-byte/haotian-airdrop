@@ -228,28 +228,38 @@ write_calibration() {
   boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
   umask 077
   {
-    echo "cal_profile=$PROFILE_ID"
-    echo "cal_device=$(getprop ro.product.device)"
-    echo "cal_sdk=$(getprop ro.build.version.sdk)"
-    echo "cal_kernel=$(uname -r)"
-    echo "cal_build=$(getprop ro.build.version.incremental)"
-    echo "cal_driver=$DRIVER"
-    echo "cal_driver_ko=$DRIVER_KO"
-    echo "cal_driver_sha=$(sha_of "$DRIVER_KO")"
-    echo "cal_note_sha=$(sha_of "$(note_path)")"
-    echo "cal_amss=$AMSS"
-    echo "cal_amss_sha=$(sha_of "$AMSS")"
-    echo "cal_install_boot=$boot"
-    echo "cal_install_time=$(date '+%Y-%m-%d %H:%M:%S')"
+    printf "cal_profile='%s'\n" "$PROFILE_ID"
+    printf "cal_device='%s'\n" "$(getprop ro.product.device)"
+    printf "cal_sdk='%s'\n" "$(getprop ro.build.version.sdk)"
+    printf "cal_kernel='%s'\n" "$(uname -r)"
+    printf "cal_build='%s'\n" "$(getprop ro.build.version.incremental)"
+    printf "cal_driver='%s'\n" "$DRIVER"
+    printf "cal_driver_ko='%s'\n" "$DRIVER_KO"
+    printf "cal_driver_sha='%s'\n" "$(sha_of "$DRIVER_KO")"
+    printf "cal_note_sha='%s'\n" "$(sha_of "$(note_path)")"
+    printf "cal_amss='%s'\n" "$AMSS"
+    printf "cal_amss_sha='%s'\n" "$(sha_of "$AMSS")"
+    printf "cal_install_boot='%s'\n" "$boot"
+    printf "cal_install_time='%s'\n" "$(date '+%Y-%m-%d %H:%M:%S')"
   } > "$CALIBRATION.tmp" || return 1
   mv "$CALIBRATION.tmp" "$CALIBRATION" || return 1
   chmod 600 "$CALIBRATION"
+}
+
+# 旧版把带空格的安装时间写成裸值，source 时会报 "09:10:08: not found"。
+# 读取前自动补引号，兼容旧校准文件。
+normalize_calibration() {
+  [ -f "$CALIBRATION" ] || return 0
+  if grep -q "^cal_install_time=.* " "$CALIBRATION" 2>/dev/null; then
+    sed -i "s/^cal_install_time=\(.*\)$/cal_install_time='\1'/" "$CALIBRATION" 2>/dev/null || true
+  fi
 }
 
 # verify_calibration: 0 = 一切一致；1 = 不一致（原因见 CAL_ERR）
 verify_calibration() {
   CAL_ERR=""
   [ -f "$CALIBRATION" ] || { CAL_ERR="未找到设备校准文件（请重新安装模块）"; return 1; }
+  normalize_calibration
   saved_driver=$DRIVER; saved_ko=$DRIVER_KO; saved_amss=$AMSS
   . "$CALIBRATION"
   [ -n "$saved_driver" ] && DRIVER=$saved_driver
