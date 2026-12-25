@@ -19,7 +19,7 @@
 ## 安装
 
 1. 打开 Wi-Fi，确认没有正在运行的 AirDrop 会话。
-2. 在 KernelSU/SukiSU 里刷入 `release/Xiaomi-iPhone_Airdrop-1.9.5-combined.zip`。
+2. 在 KernelSU/SukiSU 里刷入 `release/Xiaomi-iPhone_Airdrop-2.0.0-combined.zip`。
 3. 打开 LSPosed，启用「与iPhone隔空投送」，作用域勾选小米互传和系统分享。
 4. 重启手机。
 5. 安装后先跑一次检查：
@@ -34,13 +34,22 @@ su -c 'sh /data/adb/modules/haotian_airdrop/verify.sh'
 
 - 控制中心磁贴短按：开启后台接收服务，不打开页面。
 - 长按磁贴：打开小米互传接收页。页面在前台时苹果发现最稳定。
-- 再短按一次关闭；30 秒没有真实文件传输也会自动关闭。
-- 分享面板选「与 Apple 设备互传」：当前页面压暗并弹出选择通知，点「投送」或「接收」。
-- 兼容 HyperIsland：开启后选择通知会走标准通知，由 HyperIsland 转成超级岛。
+- 再短按一次关闭；等待被搜索时 60 秒没有真实文件传输自动关闭；主动投送时不自动关闭，直到手动关闭磁贴。
+- 分享面板选「与 Apple 设备互传」：直接进入 MiShare 发送页，不再弹投送/接收选择通知。
+- 传输过程通知由 MiShare 自己显示；本模块不再额外弹选择通知。
+
+## 2.0.0 投送/接收流程与速度
+
+- 分享面板点「与 Apple 设备互传」现在直接进 MiShare 发送页，不再压暗、不再弹「投送/接收」选择通知；只保留 MiShare 自己的传输过程通知。
+- 主动投送期间不自动关闭：MiShare 发送页自己的 finish/finishAfterTransition 会被拦截，发送发现保持运行；直到用户关闭磁贴，root 强制停止 MiShare、停止 AirDropService、结束无线电并恢复 Wi-Fi。
+- 等待被苹果搜索的接收模式：60 秒没有真实传输流量才自动关闭（原来 30 秒）；关闭磁贴立即结束全部 AirDrop 进程。
+- 搜索提速：mDNS 前 3 秒 30ms 一次、3–10 秒 60ms、10–30 秒 100ms、之后 180ms；缓存到 iPhone 后每个节拍发 QU 单播；响应扇出上限 50 次/秒、重复抑制 400ms；搜索唤醒锁延长到 30 分钟。
+- 传输提速：TCP 收发缓冲 16MB → 32MB，`tcp_limit_output_bytes` 4MB，BBR + fq；继续关闭 Wi-Fi 省电、txqueuelen 4000、OWLY 合并延迟 50µs。
+- 清理旧的 ChoiceDimActivity/ChoiceReceiver/FocusNotifier/AirDropActionActivity/WarmupReceiver；不再启动 App 预热。
 
 ## 1.9.5 开关与验证修复
 
-- 短按磁贴冷启动：MiShare 未运行时，root 改用 `start-foreground-service` 拉起 MiShareService，不再被后台限制拦掉；Hook 在 `MiShareService.onStartCommand` 登记 AirDrop 启动、唤醒锁和 30 秒空闲监控。
+- 短按磁贴冷启动：MiShare 未运行时，root 改用 `start-foreground-service` 拉起 MiShareService，不再被后台限制拦掉；Hook 在 `MiShareService.onStartCommand` 登记 AirDrop 启动、唤醒锁和空闲监控。
 - 修复控制中心一次点击下发两次导致“刚开就关”：增加 800ms 点击去抖。
 - 搜索阶段唤醒锁启动后不再被 mDNS 等待循环提前释放。
 - 兼容小米互传 50502。
@@ -76,7 +85,7 @@ su -c 'sh /data/adb/modules/haotian_airdrop/verify.sh'
 
 ## 文件
 
-- 组合包：`release/Xiaomi-iPhone_Airdrop-1.9.5-combined.zip`
+- 组合包：`release/Xiaomi-iPhone_Airdrop-2.0.0-combined.zip`
 - 单独 APK：`release/Haotian-XOS-Compat.apk`
 - 校验：`release/SHA256SUMS`
 - 完整更新记录：`CHANGELOG.md`

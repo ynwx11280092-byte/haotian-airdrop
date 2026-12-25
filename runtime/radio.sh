@@ -351,11 +351,12 @@ tune_xos() {
   iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
   ip link set dev wonder0 txqueuelen 4000 >/dev/null 2>&1 || true
   ip link set dev "$IFACE" txqueuelen 4000 >/dev/null 2>&1 || true
-  set_sys net.core.rmem_max 16777216
-  set_sys net.core.wmem_max 16777216
-  set_sys net.core.netdev_max_backlog 16384
-  set_sys net.ipv4.tcp_rmem "4096 87380 16777216"
-  set_sys net.ipv4.tcp_wmem "4096 65536 16777216"
+  set_sys net.core.rmem_max 33554432
+  set_sys net.core.wmem_max 33554432
+  set_sys net.core.netdev_max_backlog 32768
+  set_sys net.ipv4.tcp_rmem "4096 131072 33554432"
+  set_sys net.ipv4.tcp_wmem "4096 131072 33554432"
+  set_sys net.ipv4.tcp_limit_output_bytes 4194304
   set_sys net.ipv4.tcp_slow_start_after_idle 0
   set_sys net.ipv4.tcp_no_metrics_save 1
   set_sys net.ipv4.tcp_max_syn_backlog 8192
@@ -368,8 +369,9 @@ tune_xos() {
   set_sys net.ipv4.tcp_keepalive_probes 5
   if grep -q bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
     set_sys net.ipv4.tcp_congestion_control bbr
+    set_sys net.core.default_qdisc fq 2>/dev/null || true
   fi
-  log "tuning xos0: power_save=off txqueuelen=4000 tcp_rmem/wmem=16M"
+  log "tuning xos0: power_save=off txqueuelen=4000 tcp_rmem/wmem=32M limit_output=4M bbr+fq"
 }
 
 start_xos() {

@@ -25,8 +25,7 @@
 [CmdletBinding()]
 param()
 
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Continue'
 
 $CompatDir = $PSScriptRoot
 Set-Location -LiteralPath $CompatDir
@@ -46,9 +45,16 @@ function Stop-Build([string]$Message) {
 
 function Invoke-Native([string]$Label, [string]$FilePath, [string[]]$Arguments) {
     Write-Host "    $Label"
-    & $FilePath @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        Stop-Build "$Label failed (exit code $LASTEXITCODE)"
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $FilePath @Arguments
+        $rc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
+    if ($rc -ne 0) {
+        Stop-Build "$Label failed (exit code $rc)"
     }
 }
 

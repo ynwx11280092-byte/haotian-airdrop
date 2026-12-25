@@ -12,29 +12,49 @@ import android.content.SharedPreferences;
 public class PageStateReceiver extends BroadcastReceiver {
     public static final String ACTION_PAGE_ACTIVE = "org.haotian.xoscompat.PAGE_ACTIVE";
     public static final String ACTION_CHECK_IDLE = "org.haotian.xoscompat.CHECK_IDLE";
+    public static final String ACTION_SEND_MODE = "org.haotian.xoscompat.SEND_MODE";
 
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
         SharedPreferences p = context.getSharedPreferences("haotian_tile", Context.MODE_PRIVATE);
+        if (ACTION_SEND_MODE.equals(action)) {
+            boolean send = intent.getBooleanExtra("send", false);
+            SharedPreferences.Editor se = p.edit().putBoolean("send_mode", send);
+            if (send) {
+                se.putBoolean("active", true).putLong("active_time", System.currentTimeMillis());
+            }
+            se.apply();
+            if (send) cancelIdleCheck(context);
+            android.util.Log.i("HaotianBle", "send mode=" + send);
+            requestListening(context);
+            return;
+        }
         if (ACTION_CHECK_IDLE.equals(action)) {
+            if (p.getBoolean("send_mode", false)) return; // 投送中保持磁贴，直到手动关闭
             // 服务已经退出、或者没有 xos0 会话：熄灭磁贴。仍有会话则继续等下一轮。
             if ("1".equals(xosExclusive())) {
                 scheduleIdleCheck(context, 36000L);
                 return;
             }
-            p.edit().putBoolean("active", false).remove("active_time").apply();
+            p.edit().putBoolean("active", false).putBoolean("send_mode", false)
+                    .remove("active_time").apply();
             android.util.Log.i("HaotianBle", "idle check: tile off");
             requestListening(context);
             return;
         }
         boolean active = intent.getBooleanExtra("active", false);
         SharedPreferences.Editor e = p.edit().putBoolean("active", active);
-        if (active) e.putLong("active_time", System.currentTimeMillis());
+        if (active) {
+            e.putLong("active_time", System.currentTimeMillis());
+        } else {
+            e.putBoolean("send_mode", false);
+        }
         e.apply();
         android.util.Log.i("HaotianBle", "page active=" + active);
-        if (active) scheduleIdleCheck(context, 36000L); else cancelIdleCheck(context);
+        if (active && !p.getBoolean("send_mode", false)) scheduleIdleCheck(context, 36000L);
+        else cancelIdleCheck(context);
         requestListening(context);
     }
 

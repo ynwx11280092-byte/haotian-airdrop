@@ -53,6 +53,9 @@ public final class Hook implements IXposedHookLoadPackage {
     private static volatile boolean sBtAudioActive;
     // 只有磁贴/接收页/发送页主动打开时才允许 BLE 加速；关闭后回到 MiShare 原生行为。
     private static volatile boolean sAirDropRequested;
+    // 主动投送模式：不自动关闭，直到用户关闭磁贴；sSendPendingUntil 给“分享面板已点、发送页还没起来”留窗口。
+    private static volatile boolean sSendMode;
+    private static volatile long sSendPendingUntil;
     private static android.os.PowerManager.WakeLock sDiscoveryWakeLock;
     private static int sAutoCloseGen;
     private static java.lang.ref.WeakReference<android.app.Activity> sLastPage;
@@ -153,18 +156,17 @@ public final class Hook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             warnThrottled("mishare:svcactions", "MiShareService action hook failed (ignored)", t);
         }
-        // MiShare 进程一启动就预热我们的 App，缩短后续分享通知冷启动。
-        try {
-            warmUpApp();
-        } catch (Throwable t) {
-            warnThrottled("mishare:warmup", "warmup failed (ignored)", t);
-        }
         // 把 MiShare 原生「与 Apple 设备互传」分享入口和我们的柔光玻璃选择页合并：
         // 系统分享面板只保留 MiShare 入口，点击后由 trampoline 先弹选择页。
         try {
             hookPageState(cl);
         } catch (Throwable t) {
             warnThrottled("mishare:page-state", "page state hook failed (ignored)", t);
+        }
+        try {
+            hookSendPageFinishKeeper(cl);
+        } catch (Throwable t) {
+            warnThrottled("mishare:sendkeep", "send page finish keeper failed (ignored)", t);
         }
         try {
             hookShareTrampolineChooser(cl);
@@ -732,6 +734,23 @@ public final class Hook implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean isSending() {
+        return sSendMode || System.currentTimeMillis() < sSendPendingUntil;
+    }
+
+    private static void broadcastSendMode(android.content.Context ctx, boolean send) {
+        try {
+            android.content.Intent b = new android.content.Intent(
+                    "org.haotian.xoscompat.SEND_MODE");
+            b.setClassName("org.haotian.xoscompat",
+                    "org.haotian.xoscompat.PageStateReceiver");
+            b.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND
+                    | android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            b.putExtra("send", send);
+            ctx.sendBroadcast(b);
+        } catch (Throwable ignored) { }
+    }
+
     /** 开关打开期间保持 CPU 唤醒，避免搜索阶段进入 Doze/冻结；关闭或空闲超时会释放。 */
     private static void acquireDiscoveryWakeLock(android.content.Context ctx) {
         try {
@@ -747,8 +766,8 @@ public final class Hook implements IXposedHookLoadPackage {
                     sDiscoveryWakeLock.setReferenceCounted(false);
                 }
                 if (!sDiscoveryWakeLock.isHeld()) {
-                    sDiscoveryWakeLock.acquire(600000L);
-                    Log.i(TAG, "discovery wake lock acquired (10min)");
+                    sDiscoveryWakeLock.acquire(1800000L);
+                    Log.i(TAG, "discovery wake lock acquired (30min)");
                 }
             }
         } catch (Throwable t) {
@@ -789,6 +808,7 @@ public final class Hook implements IXposedHookLoadPackage {
                                     (android.bluetooth.le.ScanSettings) param.args[1];
                             if (old.getScanMode() == android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY
                                     && old.getReportDelayMillis() == 0) {
+                                infoThrottled("ble:scan-hit", "BLE scan already LOW_LATENCY");
                                 return;
                             }
                             android.bluetooth.le.ScanSettings.Builder b =
@@ -845,6 +865,7 @@ public final class Hook implements IXposedHookLoadPackage {
                             if (old.getMode() == android.bluetooth.le.AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
                                     && old.getTxPowerLevel() == android.bluetooth.le.AdvertiseSettings.ADVERTISE_TX_POWER_HIGH
                                     && old.getTimeout() == 0) {
+                                infoThrottled("ble:adv-hit", "BLE advertise already LOW_LATENCY/HIGH");
                                 return;
                             }
                             param.args[0] = new android.bluetooth.le.AdvertiseSettings.Builder()
@@ -890,6 +911,7 @@ public final class Hook implements IXposedHookLoadPackage {
                                     (android.bluetooth.le.AdvertisingSetParameters) param.args[0];
                             if (old.getInterval() <= android.bluetooth.le.AdvertisingSetParameters.INTERVAL_LOW
                                     && old.getTxPowerLevel() >= android.bluetooth.le.AdvertisingSetParameters.TX_POWER_HIGH) {
+                                infoThrottled("ble:advset-hit", "BLE advertising set already 100ms/HIGH");
                                 return;
                             }
                             android.bluetooth.le.AdvertisingSetParameters.Builder b =
@@ -1130,7 +1152,7 @@ public final class Hook implements IXposedHookLoadPackage {
                     long elapsed = now - start;
                     // 开关打开期间全力发现：前 2 秒 25 次/秒，之后逐步放缓但保持高频，
                     // 不再因为蓝牙耳机降速（关闭开关后 MiShare 停止广播，没有后台消耗）。
-                    nextq = now + (elapsed < 2000 ? 40 : (elapsed < 5000 ? 80 : (elapsed < 15000 ? 150 : 250)));
+                    nextq = now + (elapsed < 3000 ? 30 : (elapsed < 10000 ? 60 : (elapsed < 30000 ? 100 : 180)));
                 }
                 rbuf.clear();
                 java.net.SocketAddress from = ch.receive(rbuf);
@@ -1162,10 +1184,10 @@ public final class Hook implements IXposedHookLoadPackage {
                 for (int k = 0; k < n; k++) h = h * 31 + (data[k] & 0xff);
                 Long last = seen.get(h);
                 long t = System.currentTimeMillis();
-                if (last != null && t - last < 700) continue;
-                // 开关打开期间最多 30 次/秒扇出，保证 MiShare 原生解析器尽快拿到响应。
+                if (last != null && t - last < 400) continue;
+                // 开关打开期间最多 50 次/秒扇出，保证 MiShare 原生解析器尽快拿到响应。
                 if (t - fanoutWinStart >= 1000) { fanoutWinStart = t; fanoutWin = 0; }
-                if (fanoutWin >= 30) continue;
+                if (fanoutWin >= 50) continue;
                 seen.put(h, t);
                 fanoutWin++;
                 try { ch.send(java.nio.ByteBuffer.wrap(data), dst); fanout++; } catch (Throwable e) { }
@@ -1183,7 +1205,7 @@ public final class Hook implements IXposedHookLoadPackage {
 
 
 
-    /** 30 秒没有文件流量就停接收并把磁贴熄灭；在 MiShare 进程里跑，避免 App 被冻结。 */
+    /** 接收/等待页面 60 秒没有文件流量就关闭；主动投送模式下不自动关闭，直到磁贴关闭。 */
     private static void startAutoCloseMonitor(final android.content.Context ctx) {
         final int gen;
         synchronized (Hook.class) { gen = ++sAutoCloseGen; }
@@ -1195,6 +1217,12 @@ public final class Hook implements IXposedHookLoadPackage {
                     synchronized (Hook.class) {
                         if (gen != sAutoCloseGen) return;
                     }
+                    if (isSending()) {
+                        // 投送中不自动关闭；保持唤醒，等用户手动关磁贴。
+                        idle = 0;
+                        try { Thread.sleep(2000L); } catch (InterruptedException e) { return; }
+                        continue;
+                    }
                     long bytes = readXosNetBytes();
                     if (bytes < 0) {
                         idle++;
@@ -1205,13 +1233,14 @@ public final class Hook implements IXposedHookLoadPackage {
                         if (d >= 8192) idle = 0; else idle++;
                     }
                     if (bytes >= 0) last = bytes;
-                    if (idle >= 15) break;
+                    if (idle >= 30) break;
                     try { Thread.sleep(2000L); } catch (InterruptedException e) { return; }
                 }
                 synchronized (Hook.class) {
                     if (gen != sAutoCloseGen) return;
                     sAutoCloseGen++;
                 }
+                if (isSending()) return;
                 try {
                     final android.app.Activity page = sLastPage == null ? null : sLastPage.get();
                     if (page == null) {
@@ -1259,9 +1288,12 @@ public final class Hook implements IXposedHookLoadPackage {
                     ctx.startService(svc);
                 } catch (Throwable ignored) { }
                 sAirDropRequested = false;
+                sSendMode = false;
+                sSendPendingUntil = 0;
                 releaseDiscoveryWakeLock();
+                broadcastSendMode(ctx, false);
                 broadcastPageState(ctx, false);
-                Log.i(TAG, "auto close: 30s no transfer traffic");
+                Log.i(TAG, "auto close: 60s no transfer traffic");
             }
         }, "AirDropAutoClose");
         t.setDaemon(true);
@@ -1318,14 +1350,15 @@ public final class Hook implements IXposedHookLoadPackage {
                             nudgeMdnsBurst();
                             if (ctx != null) {
                                 acquireDiscoveryWakeLock(ctx);
-                                startAutoCloseMonitor(ctx);
+                                if (sSendMode) stopAutoCloseMonitor();
+                                else startAutoCloseMonitor(ctx);
                             }
                             Log.i(TAG, "svc: AirDrop start requested (" + act + ")");
                         } else if ("com.miui.mishare.action.AIRDROP_FORCE_STOP_RECEIVE".equals(act)) {
                             // 页面还在时不在这里清，交给页面生命周期/30 秒空闲处理。
                             boolean pageOpen;
                             synchronized (PAGE_LOCK) { pageOpen = sPageCount > 0; }
-                            if (!pageOpen) {
+                            if (!pageOpen && !isSending()) {
                                 sAirDropRequested = false;
                                 stopAutoCloseMonitor();
                                 releaseDiscoveryWakeLock();
@@ -1347,11 +1380,13 @@ public final class Hook implements IXposedHookLoadPackage {
                 "com.miui.mishare.activity.MiShareAirDropSettingActivity",
                 "com.miui.mishare.activity.AirDropShareDialogActivity"
         };
-        for (final String name : names) {
-            final Class<?> c = loadClass(cl, name);
+        final boolean[] sendPages = {false, true};
+        for (int idx = 0; idx < names.length; idx++) {
+            final Class<?> c = loadClass(cl, names[idx]);
             if (c == null) continue;
-            hookPageLifecycle(c, "onResume", true);
-            hookPageLifecycle(c, "onDestroy", false);
+            final boolean sendPage = sendPages[idx];
+            hookPageLifecycle(c, "onResume", true, sendPage);
+            hookPageLifecycle(c, "onDestroy", false, sendPage);
             try {
                 java.lang.reflect.Method create = findDeclaredMethod(c, "onCreate", android.os.Bundle.class);
                 hookQuietly("page-flag:" + c.getSimpleName(), create, new XC_MethodHook() {
@@ -1363,7 +1398,37 @@ public final class Hook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void hookPageLifecycle(final Class<?> c, final String method, final boolean resume) {
+    /** 投送中不允许发送页自己 finish：MiShare 超时会关页并停发送发现，用户要求直到关闭磁贴才停。 */
+    private static void hookSendPageFinishKeeper(final ClassLoader cl) {
+        try {
+            final Class<?> sendPage = loadClass(cl,
+                    "com.miui.mishare.activity.AirDropShareDialogActivity");
+            if (sendPage == null) return;
+            final String sendName = sendPage.getName();
+            final String[] methods = {"finish", "finishAfterTransition", "finishAndRemoveTask"};
+            for (final String name : methods) {
+                java.lang.reflect.Method m = findDeclaredMethod(android.app.Activity.class, name);
+                if (m == null) continue;
+                hookQuietly("sendkeep:" + name, m, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (!sSendMode || param == null || param.thisObject == null) return;
+                            if (!sendName.equals(param.thisObject.getClass().getName())) return;
+                            param.setResult(null);
+                            infoThrottled("sendkeep:suppressed",
+                                    "send page " + name + " suppressed until tile off");
+                        } catch (Throwable ignored) { }
+                    }
+                });
+            }
+            Log.i(TAG, "Loaded in MIShare: send page finish keeper");
+        } catch (Throwable t) {
+            warnThrottled("sendkeep:install", "send page finish keeper failed (ignored)", t);
+        }
+    }
+
+    private static void hookPageLifecycle(final Class<?> c, final String method,
+            final boolean resume, final boolean sendPage) {
         try {
             java.lang.reflect.Method m;
             try { m = c.getDeclaredMethod(method); }
@@ -1386,7 +1451,15 @@ public final class Hook implements IXposedHookLoadPackage {
                             broadcastPageState(ctx, true);
                             nudgeMdnsBurst();
                             acquireDiscoveryWakeLock(ctx);
-                            startAutoCloseMonitor(ctx);
+                            if (sendPage) {
+                                sSendMode = true;
+                                sSendPendingUntil = 0;
+                                stopAutoCloseMonitor();
+                                broadcastSendMode(ctx, true);
+                            } else if (!sSendMode) {
+                                sSendPendingUntil = 0;
+                                startAutoCloseMonitor(ctx);
+                            }
                         } else {
                             final int gen;
                             synchronized (PAGE_LOCK) {
@@ -1401,10 +1474,16 @@ public final class Hook implements IXposedHookLoadPackage {
                                         if (sPageCount <= 0 && gen == sPageGeneration) off = true;
                                     }
                                     if (off) {
-                                        stopAutoCloseMonitor();
-                                        sAirDropRequested = false;
-                                        releaseDiscoveryWakeLock();
-                                        broadcastPageState(ctx, false);
+                                        if (sendPage || sSendMode) {
+                                            // 主动投送期间页面退出也不停会话/磁贴，直到用户关闭磁贴。
+                                            Log.i(TAG, "send page closed; keep AirDrop alive until tile off");
+                                        } else {
+                                            stopAutoCloseMonitor();
+                                            sAirDropRequested = false;
+                                            releaseDiscoveryWakeLock();
+                                            broadcastSendMode(ctx, false);
+                                            broadcastPageState(ctx, false);
+                                        }
                                     }
                                 }
                             }, 900);
@@ -1428,7 +1507,7 @@ public final class Hook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) { }
     }
 
-    /** 系统分享面板选中 MiShare「与 Apple 设备互传」时，先弹我们的选择页。 */
+    /** 系统分享面板选中 MiShare「与 Apple 设备互传」时直接进入发送页，不再弹选择通知。 */
     private static void hookShareTrampolineChooser(final ClassLoader cl) {
         if (!SHARE_CHOOSER_INSTALLED.compareAndSet(false, true)) {
             return;
@@ -1460,71 +1539,26 @@ public final class Hook implements IXposedHookLoadPackage {
                             || intent.hasExtra(android.content.Intent.EXTRA_STREAM)
                             || (intent.getClipData() != null && intent.getClipData().getItemCount() > 0);
                     if (!hasContent) return;
-                    // 后台启动 Activity 会被 MIUI 拦截；改为显式广播给我们的 App，由接收器发通知。
-                    if (intent.getClipData() != null) {
-                        for (int ci = 0; ci < intent.getClipData().getItemCount(); ci++) {
-                            android.net.Uri u = intent.getClipData().getItemAt(ci).getUri();
-                            if (u != null) {
-                                try {
-                                    activity.grantUriPermission("org.haotian.xoscompat", u,
-                                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                                } catch (Throwable ignored) { }
-                            }
-                        }
-                    }
-                    try {
-                        android.content.Intent dim = new android.content.Intent();
-                        dim.setClassName("org.haotian.xoscompat",
-                                "org.haotian.xoscompat.ChoiceDimActivity");
-                        dim.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-                                | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION
-                                | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                        activity.startActivity(dim);
-                    } catch (Throwable t) {
-                        Log.w(TAG, "sharechooser: dim start failed: " + t);
-                    }
-                    android.content.Intent b = new android.content.Intent(
-                            "org.haotian.xoscompat.SHOW_CHOICE");
-                    b.setClassName("org.haotian.xoscompat",
-                            "org.haotian.xoscompat.ChoiceReceiver");
-                    b.addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
-                    b.setClipData(intent.getClipData());
-                    b.setType(intent.getType());
-                    b.setData(intent.getData());
-                    b.putExtra("source_action", intent.getAction());
-                    b.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    activity.sendBroadcast(b);
+                    // 不再压暗/弹投送、接收选择通知：让 MiShare 原始 trampoline 直接打开发送页。
+                    // 投送中不自动关闭，直到用户手动关闭磁贴。
                     sAirDropRequested = true;
-                    // 不能在这里 setResult(null)：那会跳过原 Activity.onCreate，
-                    // Android 会抛 SuperNotCalledException（MiShare 5.5.1 上必现）。
-                    // 用 Intent extra 做标记，让原 onCreate 正常执行完，after 里再 finish。
-                    intent.putExtra("org.haotian.xoscompat.FINISH_AFTER_CREATE", true);
-                    Log.i(TAG, "sharechooser: broadcast to choice receiver");
+                    sSendPendingUntil = System.currentTimeMillis() + 20000L;
+                    stopAutoCloseMonitor();
+                    nudgeMdnsBurst();
+                    try {
+                        acquireDiscoveryWakeLock(activity.getApplicationContext());
+                    } catch (Throwable ignored) { }
+                    intent.putExtra("org.haotian.xoscompat.SKIP_CHOOSER", true);
+                    Log.i(TAG, "sharechooser: direct send, choice notification removed");
                 } catch (Throwable t) {
                     Log.w(TAG, "sharechooser: callback failed: " + t);
                 }
-            }
-
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                try {
-                    Object act = param == null ? null : param.thisObject;
-                    if (!(act instanceof android.app.Activity)) return;
-                    android.app.Activity activity = (android.app.Activity) act;
-                    android.content.Intent intent = activity.getIntent();
-                    if (intent == null || !intent.getBooleanExtra(
-                            "org.haotian.xoscompat.FINISH_AFTER_CREATE", false)) {
-                        return;
-                    }
-                    intent.removeExtra("org.haotian.xoscompat.FINISH_AFTER_CREATE");
-                    activity.finish();
-                } catch (Throwable ignored) { }
             }
         })) {
             warnThrottled("sharechooser:hook", "share chooser hook failed");
             return;
         }
-        Log.i(TAG, "Loaded in MIShare: share chooser bridge");
+        Log.i(TAG, "Loaded in MIShare: share chooser bridge (direct send)");
     }
 
     private static void registerTileActionBridge(final ClassLoader cl) {
@@ -1572,7 +1606,10 @@ public final class Hook implements IXposedHookLoadPackage {
                                             }
                                             stopAutoCloseMonitor();
                                             sAirDropRequested = false;
+                                            sSendMode = false;
+                                            sSendPendingUntil = 0;
                                             releaseDiscoveryWakeLock();
+                                            broadcastSendMode(c, false);
                                             android.content.Intent ack1 = new android.content.Intent(
                                                     "org.haotian.xoscompat.action.OPEN_AIRDROP_ACK");
                                             ack1.setPackage("org.haotian.xoscompat");
@@ -1583,6 +1620,9 @@ public final class Hook implements IXposedHookLoadPackage {
                                         if (intent != null && "org.haotian.xoscompat.action.OPEN_AIRDROP_SILENT"
                                                 .equals(intent.getAction())) {
                                             sAirDropRequested = true;
+                                            sSendMode = false;
+                                            sSendPendingUntil = 0;
+                                            broadcastSendMode(c, false);
                                             try {
                                                 android.content.Intent ms = new android.content.Intent(
                                                         "com.miui.mishare.action.AIRDROP_FORCE_START_RECEIVE");
@@ -1639,6 +1679,8 @@ public final class Hook implements IXposedHookLoadPackage {
                                                 intent == null ? null : intent.getClipData();
                                         android.content.Intent page;
                                         if (clip != null && clip.getItemCount() > 0) {
+                                            sSendPendingUntil = System.currentTimeMillis() + 20000L;
+                                            stopAutoCloseMonitor();
                                             for (int ci = 0; ci < clip.getItemCount(); ci++) {
                                                 android.net.Uri u = clip.getItemAt(ci).getUri();
                                                 if (u != null) {
@@ -1665,6 +1707,8 @@ public final class Hook implements IXposedHookLoadPackage {
                                                         shareExtras);
                                             }
                                         } else {
+                                            sSendMode = false;
+                                            sSendPendingUntil = 0;
                                             page = new android.content.Intent(
                                                     "com.miui.mishare.action.AIRDROP_SETTING_GATE");
                                             page.setClassName(MISHARE_PKG,
@@ -1945,52 +1989,9 @@ public final class Hook implements IXposedHookLoadPackage {
     // Advanced hook: gallery share grid -> standard AirDrop activity dispatch
     // ---------------------------------------------------------------------------------------------
 
-    /** The gallery share grid starts MIShare's AirDrop trampoline with a URI-grant-preserving mode. */
-    private static final AtomicBoolean WARMUP_HOOK_INSTALLED = new AtomicBoolean(false);
-
-    private static void installWarmupHook(final ClassLoader cl) {
-        if (!WARMUP_HOOK_INSTALLED.compareAndSet(false, true)) return;
-        String[] candidates = {
-                "com.android.intentresolver.ChooserActivity",
-                "com.android.intentresolver.MiuiChooserActivity",
-                "com.android.intentresolver.ui.ChooserActivity"
-        };
-        for (String name : candidates) {
-            final Class<?> c = loadClass(cl, name);
-            if (c == null) continue;
-            Method onCreate = findDeclaredMethod(c, "onCreate", android.os.Bundle.class);
-            if (onCreate == null) continue;
-            hookQuietly("warmup:" + name, onCreate, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    warmUpApp();
-                }
-            });
-            Log.i(TAG, "Loaded in IntentResolver: warmup hook " + name);
-            return;
-        }
-        warnThrottled("warmup:none", "no chooser onCreate candidate matched; warmup disabled");
-    }
-
-    private static void warmUpApp() {
-        try {
-            Context ctx = currentApplication();
-            if (ctx == null) return;
-            Intent i = new Intent(ctx, WarmupReceiver.class);
-            i.setAction(WarmupReceiver.ACTION_WARMUP);
-            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
-            ctx.sendBroadcast(i);
-        } catch (Throwable ignored) { }
-    }
-
     private static void hookIntentResolver(ClassLoader cl) {
         if (!RESOLVER_INSTALLED.compareAndSet(false, true)) {
             return;
-        }
-        try {
-            installWarmupHook(cl);
-        } catch (Throwable t) {
-            warnThrottled("warmup:install", "warmup hook failed (ignored)", t);
         }
         final Class<?> stub;
         try {

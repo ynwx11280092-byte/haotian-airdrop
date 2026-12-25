@@ -26,6 +26,7 @@ public class AirDropTileService extends TileService {
     private static final String MISHARE_PKG = "com.miui.mishare.connectivity";
     private static final String PREFS = "haotian_tile";
     private static final String KEY_ACTIVE = "active";
+    private static final String KEY_SEND_MODE = "send_mode";
     private static final String ACTION_OPEN_SILENT =
             "org.haotian.xoscompat.action.OPEN_AIRDROP_SILENT";
     private static final String ACTION_CLOSE_SILENT =
@@ -40,7 +41,10 @@ public class AirDropTileService extends TileService {
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             if (!isActive()) return;
-            if (sessionAlive()) {
+            if (isSendMode()) {
+                // 主动投送中：不因会话暂时空闲/页面退出而熄灭磁贴，直到用户手动关闭。
+                watchdogMisses = 0;
+            } else if (sessionAlive()) {
                 watchdogMisses = 0;
             } else {
                 watchdogMisses++;
@@ -157,7 +161,7 @@ public class AirDropTileService extends TileService {
     public void onStartListening() {
         super.onStartListening();
         // 页面进程被系统杀掉时收不到 onPause；打开控制中心时用会话状态兜底熄灭。
-        if (isActive() && !sessionAlive()) {
+        if (isActive() && !isSendMode() && !sessionAlive()) {
             long since = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .getLong("active_time", 0);
             if (since > 0 && System.currentTimeMillis() - since > 5000) {
@@ -185,12 +189,17 @@ public class AirDropTileService extends TileService {
         return p.getBoolean(KEY_ACTIVE, false);
     }
 
+    private boolean isSendMode() {
+        return getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SEND_MODE, false);
+    }
+
     private void setActive(boolean active) {
         SharedPreferences.Editor e = getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_ACTIVE, active);
         if (active) e.putLong("active_time", System.currentTimeMillis());
+        else e.putBoolean(KEY_SEND_MODE, false);
         e.apply();
-        if (active) PageStateReceiver.scheduleIdleCheck(this, 36000L);
+        if (active && !isSendMode()) PageStateReceiver.scheduleIdleCheck(this, 36000L);
         else PageStateReceiver.cancelIdleCheck(this);
     }
 
@@ -252,6 +261,11 @@ public class AirDropTileService extends TileService {
 
     private void stopModuleSession() {
         final String cmd = "N=/data/local/tmp/xos/native;"
+                + " am startservice -a com.miui.mishare.action.AIRDROP_FORCE_STOP_RECEIVE -n "
+                + MISHARE_PKG + "/com.miui.mishare.connectivity.MiShareService >/dev/null 2>&1;"
+                + " am startservice -a com.xiaomi.sharop.STOP_SESSION -n "
+                + MISHARE_PKG + "/com.xiaomi.sharop.service.AirDropService >/dev/null 2>&1;"
+                + " sleep 0.2; am force-stop " + MISHARE_PKG + " >/dev/null 2>&1;"
                 + " [ -f $N/supervisor.pid ] && kill -TERM $(cat $N/supervisor.pid) 2>/dev/null;"
                 + " pkill -TERM -f bridge-supervisor.sh 2>/dev/null;"
                 + " pkill -TERM -f 'app_process /system/bin XosBridge' 2>/dev/null;"

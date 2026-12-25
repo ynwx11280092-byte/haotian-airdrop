@@ -2,6 +2,18 @@
 
 只记录修复过的问题和原因，不再按功能迭代展开。
 
+## v2.0.0 - 2026-12-25
+
+- 去掉「投送/接收」选择通知和压暗层：分享面板点「与 Apple 设备互传」直接进 MiShare 发送页；仅保留 MiShare 传输过程通知。
+- 修复主动投送被自动关闭的问题：发送页 finish/finishAfterTransition 在投送模式中被拦截，发送发现持续到用户关闭磁贴。
+- 修复关闭磁贴不能结束全部 AirDrop 进程的问题：root 停止 MiShareService/AirDropService、force-stop 小米互传、结束无线电并恢复 Wi-Fi。
+- 等待被搜索的接收模式改为 60 秒无传输才自动关闭（原 30 秒）。
+- 搜索提速：mDNS 30/60/100/180ms 阶梯，QU 单播每个节拍发送，扇出 50 次/秒、重复抑制 400ms，唤醒锁 30 分钟。
+- 传输提速：TCP 缓冲 32MB、limit_output 4MB、BBR+fq；保持 Wi-Fi 省电关闭、txqueuelen 4000、OWLY 合并 50µs。
+- 移除不再使用的 ChoiceDimActivity、ChoiceReceiver、FocusNotifier、AirDropActionActivity、PendingShare、AirDropNotifier、HyperIslandCompat、WarmupReceiver。
+
+只记录修复过的问题和原因，不再按功能迭代展开。
+
 ## v1.9.5 - 2026-12-20
 
 - 修复 MiShare 未运行时短按磁贴无法开启的问题：root 改用 `start-foreground-service`，Hook 在 `MiShareService.onStartCommand` 统一登记 AirDrop 启动、唤醒锁和 30 秒空闲监控。
