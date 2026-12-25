@@ -197,7 +197,9 @@ function main() {
   for (const s of ['radio.sh', 'bridge-supervisor.sh']) {
     const p = path.join(ROOT, 'runtime', s);
     if (!existsSync(p)) throw new Error(`缺少 runtime/${s}`);
-    payload.set(s, readFileSync(p));
+    // 打包写入时会对这两个脚本做 CRLF→LF；清单必须按写进 zip 的字节算，
+    // 否则 Windows 工作区的 CRLF 会导致 installation.sha256 校验失败。
+    payload.set(s, Buffer.from(readFileSync(p).toString('utf8').replace(/\r\n/g, '\n')));
   }
   for (const b of REQUIRED_RUNTIME) {
     const p = findFile(rtDirs, b);

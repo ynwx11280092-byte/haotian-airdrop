@@ -250,9 +250,13 @@ write_calibration() {
 # 读取前自动补引号，兼容旧校准文件。
 normalize_calibration() {
   [ -f "$CALIBRATION" ] || return 0
-  if grep -q "^cal_install_time=.* " "$CALIBRATION" 2>/dev/null; then
-    sed -i "s/^cal_install_time=\(.*\)$/cal_install_time='\1'/" "$CALIBRATION" 2>/dev/null || true
-  fi
+  line=$(grep '^cal_install_time=' "$CALIBRATION" 2>/dev/null | head -n 1)
+  [ -n "$line" ] || return 0
+  val=${line#cal_install_time=}
+  # 去掉之前可能叠加的所有首尾引号，保证重复执行不会越包越多
+  val=$(printf '%s' "$val" | sed "s/^'*//; s/'*$//")
+  [ "$line" = "cal_install_time='$val'" ] && return 0
+  sed -i "s|^cal_install_time=.*|cal_install_time='$val'|" "$CALIBRATION" 2>/dev/null || true
 }
 
 # verify_calibration: 0 = 一切一致；1 = 不一致（原因见 CAL_ERR）

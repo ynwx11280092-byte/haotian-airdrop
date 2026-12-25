@@ -10,6 +10,9 @@
 - 等待被搜索的接收模式改为 60 秒无传输才自动关闭（原 30 秒）。
 - 搜索提速：mDNS 30/60/100/180ms 阶梯，QU 单播每个节拍发送，扇出 50 次/秒、重复抑制 400ms，唤醒锁 30 分钟。
 - 传输提速：TCP 缓冲 32MB、limit_output 4MB、BBR+fq；保持 Wi-Fi 省电关闭、txqueuelen 4000、OWLY 合并 50µs。
+- 修复打包校验：runtime 脚本按 LF 计算 hash，避免 Windows CRLF 导致 installation.sha256 校验失败。
+- 修复旧校准时间被反复加引号的问题：normalize 改成幂等，安装后校准恢复为单层引号。
+- 修复 build.ps1 在 Windows PowerShell 5.1 下被 javac stderr 中断的问题。
 - 移除不再使用的 ChoiceDimActivity、ChoiceReceiver、FocusNotifier、AirDropActionActivity、PendingShare、AirDropNotifier、HyperIslandCompat、WarmupReceiver。
 
 只记录修复过的问题和原因，不再按功能迭代展开。
