@@ -142,6 +142,13 @@ public final class Hook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             warnThrottled("mishare:blefast", "BLE fast hook failed to install (ignored)", t);
         }
+        // MiShare 空闲时会禁用 AirDrop 分享 trampoline，导致分享面板里找不到入口。
+        // 这里防止禁用，并在进程起来后重新启用。
+        try {
+            hookKeepShareEntry(cl);
+        } catch (Throwable t) {
+            warnThrottled("mishare:shareentry", "share entry keeper failed (ignored)", t);
+        }
         // 控制中心磁贴「iPhone 隔空投送」：磁贴通过广播请求 MiShare 进程自己打开
         // AirDrop 设置页（该 Activity 未导出，外部 App/root 启动会受限）。
         try {
@@ -786,6 +793,65 @@ public final class Hook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) { }
     }
 
+    // ---- 保持 AirDrop 分享入口可用 ------------------------------------------
+    private static final String TRAMPOLINE_CLASS =
+            "com.xiaomi.sharop.AirDropShareTrampolineActivity";
+    private static final AtomicBoolean SHARE_ENTRY_GUARD = new AtomicBoolean(false);
+
+    private static void ensureShareEntryEnabled(android.content.Context ctx) {
+        try {
+            if (ctx == null) return;
+            android.content.ComponentName cn = new android.content.ComponentName(
+                    MISHARE_PKG, TRAMPOLINE_CLASS);
+            ctx.getPackageManager().setComponentEnabledSetting(cn,
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP);
+        } catch (Throwable t) {
+            warnThrottled("shareentry:enable", "enable share entry failed (ignored)", t);
+        }
+    }
+
+    private static void hookKeepShareEntry(final ClassLoader cl) {
+        if (!SHARE_ENTRY_GUARD.compareAndSet(false, true)) return;
+        try {
+            Class<?> apm = loadClass(cl, "android.app.ApplicationPackageManager");
+            if (apm != null) {
+                java.lang.reflect.Method m = findDeclaredMethod(apm,
+                        "setComponentEnabledSetting",
+                        android.content.ComponentName.class, int.class, int.class);
+                hookQuietly("shareentry:pm", m, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param == null || param.args == null || param.args.length < 2) return;
+                            Object cnObj = param.args[0];
+                            if (!(cnObj instanceof android.content.ComponentName)) return;
+                            android.content.ComponentName cn =
+                                    (android.content.ComponentName) cnObj;
+                            if (!MISHARE_PKG.equals(cn.getPackageName())
+                                    || !TRAMPOLINE_CLASS.equals(cn.getClassName())) return;
+                            int state = param.args[1] instanceof Integer
+                                    ? (Integer) param.args[1] : 0;
+                            if (state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                                    || state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                                    || state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED) {
+                                param.setResult(null);
+                                infoThrottled("shareentry:blocked",
+                                        "blocked disable of AirDrop share entry (state=" + state + ")");
+                            }
+                        } catch (Throwable ignored) { }
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            warnThrottled("shareentry:install", "share entry guard install failed (ignored)", t);
+        }
+        try {
+            android.content.Context ctx = currentApplication();
+            if (ctx != null) ensureShareEntryEnabled(ctx);
+        } catch (Throwable ignored) { }
+        Log.i(TAG, "Loaded in MIShare: share entry keeper");
+    }
+
     // ---- BLE 低延迟扫描/广播 -------------------------------------------------
     private static final AtomicBoolean BLE_FAST_INSTALLED = new AtomicBoolean(false);
 
@@ -1066,6 +1132,7 @@ public final class Hook implements IXposedHookLoadPackage {
             return;
         }
         acquireDiscoveryWakeLock(ctx);
+        ensureShareEntryEnabled(ctx);
         boolean btAudio = BtAudioCompat.isAudioActive(ctx);
         if (btAudio != sBtAudioActive) {
             sBtAudioActive = btAudio;

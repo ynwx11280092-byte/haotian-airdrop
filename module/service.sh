@@ -51,6 +51,8 @@ trim_log "$STATE_DIR/supervisor.log"
 trim_log "$NATIVE_DIR/owly-bridge.log"
 mlog "boot: service start (kernel $(uname -r), profile $PROFILE_ID)"
 wait_boot || mlog "warning: boot_completed/MIShare not ready after 180s, continuing"
+# MiShare 空闲时会把 AirDrop 分享 trampoline 禁用；开机先恢复分享入口。
+pm enable --user 0 com.miui.mishare.connectivity/com.xiaomi.sharop.AirDropShareTrampolineActivity >/dev/null 2>&1 || true
 mlog "boot: running checks"
 
 # ---- 1. 内核 / 驱动 / 固件 / 校准 校验 ------------------------------------

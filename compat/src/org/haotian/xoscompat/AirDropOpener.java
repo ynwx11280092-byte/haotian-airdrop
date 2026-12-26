@@ -49,6 +49,17 @@ final class AirDropOpener {
         }).start();
     }
 
+    /** MiShare 空闲时会把 AirDrop 分享组件禁用；分享兜底入口先用 root 把它重新启用。 */
+    static boolean enableShareEntryViaRoot() {
+        String cmd = "pm enable --user 0 com.miui.mishare.connectivity/"
+                + "com.xiaomi.sharop.AirDropShareTrampolineActivity >/dev/null 2>&1;"
+                + " echo SHARE_ENTRY_OK";
+        String out = runRootResult(cmd);
+        boolean ok = out.contains("SHARE_ENTRY_OK");
+        Log.i("HaotianBle", "enableShareEntryViaRoot ok=" + ok);
+        return ok;
+    }
+
     private static void openSendViaRoot(Intent source) {
         try {
             String uri = firstUri(source);

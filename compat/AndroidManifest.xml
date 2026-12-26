@@ -39,6 +39,20 @@
             </intent-filter>
         </receiver>
         <activity
+            android:name="org.haotian.xoscompat.ShareSendActivity"
+            android:label="与iPhone隔空投送"
+            android:icon="@drawable/ic_airdrop_mishare"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="true"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <activity
             android:name="org.haotian.xoscompat.AirDropTilePreferenceActivity"
             android:label="iPhone 隔空投送"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"

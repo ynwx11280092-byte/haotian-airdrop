@@ -2,6 +2,14 @@
 
 只记录修复过的问题和原因，不再按功能迭代展开。
 
+## v2.0.1 - 2026-12-26
+
+- 修复分享面板找不到发送入口：MiShare 空闲时把 `AirDropShareTrampolineActivity` 禁用，导致「与Apple设备互传」消失。
+- 新增分享面板入口「与iPhone隔空投送」（ShareSendActivity），MiShare 入口被禁用时仍可直接投送，并用 root 重新启用 trampoline。
+- Hook 拦截 MiShare 禁用 trampoline 的操作；MiShare 进程启动、mdns 会话启动时自动重新启用；开机服务也执行一次 pm enable。
+
+只记录修复过的问题和原因，不再按功能迭代展开。
+
 ## v2.0.0 - 2026-12-25
 
 - 去掉「投送/接收」选择通知和压暗层：分享面板点「与 Apple 设备互传」直接进 MiShare 发送页；仅保留 MiShare 传输过程通知。
