@@ -56,6 +56,8 @@ public final class Hook implements IXposedHookLoadPackage {
     // 主动投送模式：不自动关闭，直到用户关闭磁贴；sSendPendingUntil 给“分享面板已点、发送页还没起来”留窗口。
     private static volatile boolean sSendMode;
     private static volatile long sSendPendingUntil;
+    // 用户主动返回（侧滑/返回键）时允许发送页关闭；只拦 MiShare 的空闲自动 finish。
+    private static volatile long sUserBackUntil;
     private static android.os.PowerManager.WakeLock sDiscoveryWakeLock;
     private static int sAutoCloseGen;
     private static java.lang.ref.WeakReference<android.app.Activity> sLastPage;
@@ -1176,6 +1178,14 @@ public final class Hook implements IXposedHookLoadPackage {
             target.bindSocket(ch.socket());
             ch.setOption(java.net.StandardSocketOptions.IP_MULTICAST_IF, nif);
             ch.setOption(java.net.StandardSocketOptions.IP_MULTICAST_LOOP, Boolean.TRUE);
+            // mDNS 组播要求 TTL/HOPS=255；默认 1 会被 iPhone 的 mDNSResponder 丢弃，
+            // 导致小米主动查询收不到任何 Apple 设备的应答。
+            try {
+                ch.setOption(java.net.StandardSocketOptions.IP_MULTICAST_TTL, 255);
+                Log.i(TAG, "mDNS multicast TTL/HOPS set to 255");
+            } catch (Throwable t) {
+                Log.w(TAG, "mDNS multicast TTL set failed: " + t);
+            }
             ch.socket().bind(new java.net.InetSocketAddress(5353));
             ch.join(group, nif);
             ch.configureBlocking(false);
@@ -1465,6 +1475,19 @@ public final class Hook implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean isUserBack() {
+        if (System.currentTimeMillis() < sUserBackUntil) return true;
+        try {
+            for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+                String m = e.getMethodName();
+                if (m == null) continue;
+                String l = m.toLowerCase(java.util.Locale.ROOT);
+                if (l.contains("back") || l.contains("onbackinvoked")) return true;
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
     /** 投送中不允许发送页自己 finish：MiShare 超时会关页并停发送发现，用户要求直到关闭磁贴才停。 */
     private static void hookSendPageFinishKeeper(final ClassLoader cl) {
         try {
@@ -1481,6 +1504,12 @@ public final class Hook implements IXposedHookLoadPackage {
                         try {
                             if (!sSendMode || param == null || param.thisObject == null) return;
                             if (!sendName.equals(param.thisObject.getClass().getName())) return;
+                            if (isUserBack()) {
+                                sUserBackUntil = 0;
+                                infoThrottled("sendkeep:userback",
+                                        "allow send page " + name + " for user back");
+                                return;
+                            }
                             param.setResult(null);
                             infoThrottled("sendkeep:suppressed",
                                     "send page " + name + " suppressed until tile off");
@@ -1488,6 +1517,20 @@ public final class Hook implements IXposedHookLoadPackage {
                     }
                 });
             }
+            try {
+                java.lang.reflect.Method back = findDeclaredMethod(sendPage, "onBackPressed");
+                if (back == null) back = findDeclaredMethod(android.app.Activity.class, "onBackPressed");
+                hookQuietly("sendkeep:onBackPressed", back, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param == null || param.thisObject == null) return;
+                            if (!sendName.equals(param.thisObject.getClass().getName())) return;
+                            sUserBackUntil = System.currentTimeMillis() + 3000L;
+                            Log.i(TAG, "send page onBackPressed: user back");
+                        } catch (Throwable ignored) { }
+                    }
+                });
+            } catch (Throwable ignored) { }
             Log.i(TAG, "Loaded in MIShare: send page finish keeper");
         } catch (Throwable t) {
             warnThrottled("sendkeep:install", "send page finish keeper failed (ignored)", t);

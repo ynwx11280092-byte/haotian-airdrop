@@ -2,6 +2,13 @@
 
 只记录修复过的问题和原因，不再按功能迭代展开。
 
+## v2.0.2 - 2026-12-26
+
+- 修复小米搜不到 Apple 设备：mDNS 自建查询未设置组播 TTL/HOPS，默认 1 不符合 mDNS 的 255 要求，被 iPhone 丢弃；现显式设为 255。
+- 修复发送页侧边返回不可用：用户主动返回（返回键、侧滑、predictive back）放行 finish；MiShare 空闲自动 finish 仍被拦截。
+
+只记录修复过的问题和原因，不再按功能迭代展开。
+
 ## v2.0.1 - 2026-12-26
 
 - 修复分享面板找不到发送入口：MiShare 空闲时把 `AirDropShareTrampolineActivity` 禁用，导致「与Apple设备互传」消失。
